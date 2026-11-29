@@ -75,14 +75,14 @@ otherwise give it to `swarm-peer`, which may suit the step better than you do.
 
 The reminders above are advisory, and advisory text is easy to ignore: a session
 that has committed to a plan can keep reading inline forever and never spawn. So
-the `tier-router` plugin also enforces delegation. Once a spawn-permitted session
-has made `3 x nudge` tool calls (15 by default) since its last subagent spawn,
+the `tier-router` plugin also enforces delegation. Once a root session has made
+`3 x nudge` tool calls (15 by default) since its last subagent spawn,
 `execute.before` **denies** every further tool call by throwing; the call fails
 and the block does not time out. The block lifts only when you either spawn a
 subagent (which resets the counter) or call `explain_no_subagent` with a one-line
 reason why the step cannot be delegated. Soft reminders arrive at `nudge` (5) and
-`2 x nudge` (10) first, so you are warned before the block. Workers and other
-agents that cannot spawn are never blocked.
+`2 x nudge` (10) first, so you are warned before the block. A session with a parent
+is the delegation, so a subagent is never counted and never blocked.
 
 ## Consulting up
 

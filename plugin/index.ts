@@ -99,20 +99,22 @@ type Options = {
    */
   log?: string | false
   /**
-   * Append one reminder line to the system prompt when a session has run this
-   * many tool calls since it last spawned a subagent. The line names the count,
-   * and at twice the interval it stops suggesting and says to stop reading
-   * inline. `true` or unset uses five calls, a number sets the interval,
-   * `false` and `0` disable it. The hard block below is measured in these
-   * intervals too.
+   * Append one reminder line to the system prompt when a root session has run
+   * this many tool calls since it last spawned a subagent. A child session is
+   * never counted, because it already is the delegation. The line names the
+   * count, and at twice the interval it stops suggesting and says to stop
+   * reading inline. `true` or unset uses five calls, a number sets the
+   * interval, `false` and `0` disable it. The hard block below is measured in
+   * these intervals too.
    */
   nudge?: boolean | number
   /**
-   * Hard enforcement, the third tier the soft reminders cannot reach. When a
-   * spawn-permitted session has run this many tool calls since its last
-   * subagent spawn, `execute.before` DENIES every further tool call by throwing,
-   * until the session either spawns a subagent or calls `explain_no_subagent`
-   * with a one-line reason; either resets the counter. Defaults to `nudge * 3`
+   * Hard enforcement, the third tier the soft reminders cannot reach. When the
+   * root session has run this many tool calls since its last subagent spawn,
+   * `execute.before` DENIES every further tool call by throwing, until the
+   * session either spawns a subagent or calls `explain_no_subagent` with a
+   * one-line reason; either resets the counter. A child session is never
+   * counted or blocked. Defaults to `nudge * 3`
    * (15 with the default nudge), so the escalation is remind at 5, stern at 10,
    * block at 15. A number sets the threshold, `false` and `0` disable the hard
    * block and leave only the soft system-prompt reminders.
@@ -1010,26 +1012,28 @@ export default Plugin.define({
     // model's own plan; a line in the system prompt arrives at the moment the
     // decision is made. It stops as soon as the session spawns a child, so a
     // session that delegates pays for it at most once.
-    // Nudge only agents that are actually allowed to spawn, read from their
-    // permissions rather than a list of names, so a renamed or user-defined
-    // conductor is covered and a worker is not pestered to delegate.
-    const spawnable = new Set<string>()
-    try {
-      const { data: agents } = await ctx.agent.list()
-      for (const agent of agents) {
-        const rules = agent.permissions ?? []
-        // Either a specific subagent allow list, or the blanket `*: *: allow`
-        // that a built-in agent like build carries.
-        const can =
-          rules.some((rule) => rule.action === "subagent" && rule.effect === "allow") ||
-          rules.some((rule) => rule.action === "*" && rule.resource === "*" && rule.effect === "allow")
-        if (can) spawnable.add(agent.id)
-      }
-    } catch (error) {
-      // Without the permission list there is no way to tell a spawner from a
-      // worker, and a reminder to a worker is noise at best. Stay quiet and say
-      // why, rather than guessing from the tier name.
-      trace.line(`tier-router: no agent permissions, reminder off: ${(error as Error)?.message ?? error}`)
+    //
+    // The gate is parentage, not permission. A session with no parent is the
+    // one the owner is talking to, and that is the only session this reminder
+    // is for. A child already is the delegation: asking it to spawn again is
+    // asking it to nest, and a worker stopped at its own step budget is a
+    // worker that never finishes. The permission test this replaced was
+    // silently inert, because the host puts a blanket `*: *: allow` ahead of
+    // every agent's own rules, so it could not tell a conductor from a worker.
+    /** Whether a session has a parent, for the delegation gate only. */
+    const children = new Map<string, boolean>()
+    async function isDelegationChild(sessionID: string): Promise<boolean> {
+      const known = children.get(sessionID)
+      if (known !== undefined) return known
+      const info = await ctx.session.get({ sessionID }).catch(() => undefined)
+      // A failed lookup must not turn a child into a conductor, and this hook
+      // runs on every tool call, so that answer is not cached.
+      if (!info) return true
+      const result = Boolean(info.parentID)
+      if (children.size > 1000) children.clear()
+      children.set(sessionID, result)
+      if (!result) trace.line(`tier-router: delegation gate on for root session ${sessionID}`)
+      return result
     }
     /** Tool executions per session since the last subagent spawn. */
     const calls = new Map<string, number>()
@@ -1137,11 +1141,8 @@ export default Plugin.define({
 
     if (nudgeEvery > 0 || denyEvery > 0) {
       try {
-        await ctx.tool.hook("execute.before", (event) => {
+        await ctx.tool.hook("execute.before", async (event) => {
           const session = String(event.sessionID)
-          // In the real host agent is always set; the harness may omit it, in
-          // which case an empty string simply matches no spawnable agent.
-          const agent = String(event.agent ?? "")
           // Count the work, not the turns. A request counter cannot see past the
           // first call of a long turn, which is exactly the drift this is meant
           // to catch: twenty reads in one turn looked like one request.
@@ -1154,13 +1155,17 @@ export default Plugin.define({
           // The justification tool is the other escape hatch: never count it and
           // never block it; its execute resets the counter.
           if (event.tool === "explain_no_subagent") return
+          // Only the session the owner is talking to is counted. A child is
+          // already the delegation; its own agent step budget is what limits
+          // it, and the plugin must not spend that budget on nesting.
+          if (await isDelegationChild(session)) return
           if (calls.size > 1000) calls.clear()
           const since = (calls.get(session) ?? 0) + 1
           calls.set(session, since)
           // Hard enforcement. A rejected execute.before becomes a Tool.Error for
           // the model (only execute.before may reject a call), so throwing here
           // denies this tool call. Only the two escape hatches above lift it.
-          if (denyEvery > 0 && since >= denyEvery && spawnable.has(agent)) {
+          if (denyEvery > 0 && since >= denyEvery) {
             throw new Error(
               `Delegation block: ${since} tool calls since the last spawn and no subagent. ` +
                 `This "${event.tool}" call is DENIED. You must either (1) spawn a subagent ` +
@@ -1177,11 +1182,14 @@ export default Plugin.define({
 
     if (nudgeEvery > 0) {
       try {
-        await ctx.session.hook("context", (event) => {
+        await ctx.session.hook("context", async (event) => {
           try {
             const session = String(event.sessionID)
             const agent = String(event.agent)
-            if (!spawnable.has(agent)) return
+            // A child is never reminded to delegate. The gate line is written
+            // once per root session by isDelegationChild, so the log says why
+            // a reminder did or did not appear.
+            if (await isDelegationChild(session)) return
             const since = calls.get(session) ?? 0
             if (since < nudgeEvery) {
               reminding.delete(session)

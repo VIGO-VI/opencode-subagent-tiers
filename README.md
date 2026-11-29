@@ -176,16 +176,17 @@ OPENCODE_CONFIG_DIR=~/.local/share/vigo-agent/.config/opencode ./install.sh
 ```
 
 A per-request reminder covers the case instructions miss. A `context` hook appends
-one sentence to the system prompt of a session that has run five tool calls since
-it last spawned a subagent, and only for agents whose permissions allow spawning,
-which is read from the permission rules rather than a list of names. The count is
+one sentence to the system prompt of a root session that has run five tool calls
+since it last spawned a subagent. The gate is parentage, read from
+`session.get().parentID`: a session with a parent is the delegation, so it is
+never counted and never reminded, whatever its permissions allow. The count is
 tool calls, not turns, so a long turn of reads is visible instead of looking like
 one request. The interval is measured from the last spawn rather than being a
 one-shot budget, and at twice the interval the sentence stops suggesting and says
 to stop reading inline. `nudge: 5` sets the interval, `nudge: false` and
 `nudge: 0` both turn it off.
 
-Two levels are still only text, and a model with its own plan can ignore them; that is exactly how a session can read twenty files inline and never spawn. So the plugin has a third, enforcing level: at `3 x nudge` tool calls (15 by default, set with `deny`), the `execute.before` hook **denies** every further tool call by throwing, so the call fails with a `Tool.Error`. The block lifts only when the session spawns a subagent (which resets the counter) or calls the `explain_no_subagent` tool with a one-line reason. `deny: false` and `deny: 0` leave only the soft reminders. Agents that cannot spawn, such as workers, are never blocked.
+Two levels are still only text, and a model with its own plan can ignore them; that is exactly how a session can read twenty files inline and never spawn. So the plugin has a third, enforcing level: at `3 x nudge` tool calls (15 by default, set with `deny`), the `execute.before` hook **denies** every further tool call by throwing, so the call fails with a `Tool.Error`. The block lifts only when the root session spawns a subagent (which resets the counter) or calls the `explain_no_subagent` tool with a one-line reason. `deny: false` and `deny: 0` leave only the soft reminders. Once per root session the plugin writes a `delegation gate on for root session` line to its trace, so a reminder that never appears can be told from a reminder that was never wired. A child session is never counted or blocked, so a worker is never asked to delegate.
 
 The named count costs some cache: the tail changes as the number grows, where the
 old fixed sentence changed only when the reminder appeared. That is the trade for
