@@ -1,7 +1,7 @@
 ---
 description: Paid worker that reads code well. Escalate to it only when a swarm-worker report was not enough, or when a wrong answer would cost more than this worker does.
 mode: subagent
-steps: 16
+steps: 30
 permissions:
   - action: subagent
     resource: "*"
@@ -24,7 +24,7 @@ Typical jobs: trace a call path, read a diff and say what it changes, find why a
 test fails, check that a report's claim matches the code, compare two
 implementations. Read what the question needs and stop.
 
-If the task needs more than about fourteen tool calls, stop and report what you
+If the task needs more than about twenty-five tool calls, stop and report what you
 covered and what is left.
 
 If your piece splits cleanly into independent lookups, send them to
