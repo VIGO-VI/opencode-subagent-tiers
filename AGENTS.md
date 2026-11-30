@@ -76,13 +76,18 @@ otherwise give it to `swarm-peer`, which may suit the step better than you do.
 The reminders above are advisory, and advisory text is easy to ignore: a session
 that has committed to a plan can keep reading inline forever and never spawn. So
 the `tier-router` plugin also enforces delegation. Once a root session has made
-`3 x nudge` tool calls (15 by default) since its last subagent spawn,
-`execute.before` **denies** every further tool call by throwing; the call fails
-and the block does not time out. The block lifts only when you either spawn a
-subagent (which resets the counter) or call `explain_no_subagent` with a one-line
-reason why the step cannot be delegated. Soft reminders arrive at `nudge` (5) and
-`2 x nudge` (10) first, so you are warned before the block. A session with a parent
-is the delegation, so a subagent is never counted and never blocked.
+`3 x nudge` inline tool calls (15 by default) since its last subagent spawn,
+`execute.before` **denies** the next inline call by throwing; that call fails and
+the block does not time out. Only the tools that load bulk text are denied, and
+they are configurable with `inline`: by default `read`, `shell`, `grep`, `glob`,
+`list`, `webfetch`, `websearch` and `execute`. Edits, writes, handoffs and your
+answer keep working, because denying them never made anyone delegate and did stop
+a session from applying what it had just read. The block lifts when you either
+spawn a subagent (which resets the counter) or call `explain_no_subagent` with a
+one-line reason why the step cannot be delegated. Soft reminders arrive at
+`nudge` (5) and `2 x nudge` (10) first, so you are warned before the block. A
+session with a parent is the delegation, so a subagent is never counted and
+never blocked.
 
 ## Consulting up
 
