@@ -194,9 +194,15 @@ expectProblem(
 )
 
 expectProblem(
-  "an agent mode must be subagent or all",
+  "an agent mode must be subagent",
   (dir) => writeText(dir, "agents/one.md", agent({ mode: "primary" })),
-  /mode must be subagent or all/,
+  /mode must be subagent/,
+)
+
+expectProblem(
+  "a primary agent file is rejected, because the conductor is built in",
+  (dir) => writeText(dir, "agents/one.md", agent({ mode: "all" })),
+  /mode must be subagent/,
 )
 
 expectProblem(
@@ -349,10 +355,6 @@ expectValid("a CRLF checkout is valid", (dir) => {
 
 expectValid("a UTF-8 BOM does not break the frontmatter check", (dir) => {
   writeText(dir, "agents/one.md", `\uFEFF${agent()}`)
-})
-
-expectValid("mode all is valid for a conductor", (dir) => {
-  writeText(dir, "agents/one.md", agent({ mode: "all" }))
 })
 
 test("the CLI exits non-zero and prints each problem", () => {

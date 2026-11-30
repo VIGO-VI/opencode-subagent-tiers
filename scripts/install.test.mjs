@@ -4,7 +4,17 @@
 // and every repeated run are proven rather than assumed.
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { test } from "node:test"
@@ -139,23 +149,69 @@ test("a fresh install copies every agent and writes a wired config", () => {
 
     // The model refresh ran against the catalog, so no agent keeps a stale pin.
     assert.equal(agentModel(fixture, "swarm-worker.md"), "opencode/free-small")
-    assert.equal(agentModel(fixture, "swarm-lead.md"), "opencode-go/mid-model")
+    assert.equal(agentModel(fixture, "swarm-worker-code.md"), "opencode-go/mid-model")
     assert.equal(agentModel(fixture, "advisor.md"), "opencode-go/pricey-model")
     // An anchored tier resolves at runtime and must stay unpinned.
     assert.equal(agentModel(fixture, "swarm-peer.md"), undefined)
+    // No primary agent ships: build and plan are the conductors, so there is no
+    // separate option and no default to point at one.
+    assert.equal(existsSync(join(fixture.config, "agents", "swarm-lead.md")), false)
 
     const config = readConfig(fixture)
     assert.equal(config.experimental.subagent_depth, 3)
-    assert.equal(config.default_agent, "swarm-lead")
+    assert.equal(config.default_agent, undefined)
     assert.deepEqual(config.instructions, [join(fixture.repo, "AGENTS.md")])
 
     const tiers = JSON.parse(readFileSync(join(fixture.repo, "tiers.json"), "utf8"))
     assert.equal(config.plugins.length, 1)
     assert.equal(config.plugins[0].package, fixture.repo)
     assert.deepEqual(config.plugins[0].options, tiers)
+    // The built-in conductors are mapped to the lead tier so a same-tier
+    // consult keeps the band it had when the conductor was a shipped agent.
+    assert.equal(config.plugins[0].options.agents.build, "lead")
+    assert.equal(config.plugins[0].options.agents.plan, "lead")
     assert.match(result.stdout, /permission graph depth: 3/)
     assert.match(result.stdout, /delegation reminder: on, after 5 tool calls/)
     assert.match(result.stdout, /delegation block: on, after 15 tool calls/)
+  } finally {
+    cleanup(fixture)
+  }
+})
+
+test("an upgrade retires swarm-lead and clears the default that named it", () => {
+  const fixture = setup()
+  try {
+    mkdirSync(join(fixture.config, "agents"), { recursive: true })
+    writeFileSync(join(fixture.config, "agents", "swarm-lead.md"), "stale copy from an older install")
+    writeFileSync(
+      join(fixture.config, "opencode.json"),
+      JSON.stringify({ $schema: "https://opencode.ai/config.json", default_agent: "swarm-lead" }, null, 2),
+    )
+
+    const result = install(fixture)
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /removed retired agent swarm-lead\.md/)
+    // The file must go, or OpenCode keeps offering the option the install
+    // removed. The default must go with it, or a new session names a ghost.
+    assert.equal(existsSync(join(fixture.config, "agents", "swarm-lead.md")), false)
+    assert.equal(readConfig(fixture).default_agent, undefined)
+  } finally {
+    cleanup(fixture)
+  }
+})
+
+test("an upgrade keeps a default agent the user chose", () => {
+  const fixture = setup()
+  try {
+    mkdirSync(fixture.config, { recursive: true })
+    writeFileSync(
+      join(fixture.config, "opencode.json"),
+      JSON.stringify({ $schema: "https://opencode.ai/config.json", default_agent: "plan" }, null, 2),
+    )
+
+    const result = install(fixture)
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(readConfig(fixture).default_agent, "plan")
   } finally {
     cleanup(fixture)
   }
@@ -300,7 +356,7 @@ test("an unreachable catalog leaves the installed agent model-free and still ins
     // No catalog means no pin, and no pin means inheritance, which works with
     // whatever providers exist rather than a checked-in model that may not.
     assert.equal(agentModel(fixture, "swarm-worker.md"), undefined)
-    assert.equal(readConfig(fixture).default_agent, "swarm-lead")
+    assert.equal(readConfig(fixture).default_agent, undefined)
   } finally {
     cleanup(fixture)
   }

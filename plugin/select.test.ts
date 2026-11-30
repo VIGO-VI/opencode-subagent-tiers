@@ -576,7 +576,7 @@ test("an agent's kind is inferred from its name", () => {
   assert.equal(kindForAgent("swarm-worker-code-go"), "code-go")
   assert.equal(kindForAgent("explore"), "lookup")
   assert.equal(kindForAgent("advisor"), undefined)
-  assert.equal(kindForAgent("swarm-lead"), undefined)
+  assert.equal(kindForAgent("build"), undefined)
   assert.equal(kindForAgent("anything", { anything: "review" }), "review")
 })
 

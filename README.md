@@ -98,11 +98,11 @@ On Windows without WSL, run the two scripts from Git Bash.
 
 The runtime cap is a ceiling, not a target. The chain that actually happens is
 the permission graph: an agent can only spawn the agents its `subagent` rules
-allow. `install.sh` prints that graph's depth and sets the ceiling to 3, which
-is the whole chain this layout defines. Override with
-`SUBAGENT_DEPTH=n ./install.sh`. The graph is in
-`agents/swarm-lead.md` and `agents/swarm-worker-code.md`, one `subagent` allow
-rule per child.
+allow. The graph starts at the built-in `build` or `plan` agent, which may spawn
+any installed agent, and continues through `agents/swarm-worker-code.md`, one
+`subagent` allow rule per child. `install.sh` prints that graph's depth and sets
+the ceiling to 3, which is the whole chain this layout defines. Override with
+`SUBAGENT_DEPTH=n ./install.sh`.
 
 Two subagent levels is the working maximum, and one is the common case. Past
 that the tiers are running on models too weak to judge the work below them, so
@@ -194,7 +194,7 @@ a reminder that can say how far the session has drifted, and the prefix still
 matches up to it.
 
 A rate-limited or refused subagent fails fast. A `retry` hook acts on every
-subagent tier (`swarm-peer`, `swarm-worker`, `swarm-worker-code`, `swarm-lead`,
+subagent tier (`swarm-peer`, `swarm-worker`, `swarm-worker-code`,
 `explore`, `advisor`), not the worker alone, and only for a session with a
 parent, so the root session keeps the model the user chose. A rate limit replaces the runner's
 fifteen-minute backoff with a retry after 1.5 s (4 s on later attempts), and the
@@ -259,11 +259,14 @@ What makes an agent actually delegate, in order of strength:
    the `execute.before` hook denies tool calls until the session spawns a subagent
    or explains why it cannot. This is the only lever that does not depend on the
    model choosing to comply.
-2. `default_agent: "swarm-lead"`, set by `install.sh`, so a new session starts as
-   the conductor instead of a general agent.
-3. `instructions`, also set by `install.sh`, which injects this repository's
-   `AGENTS.md` into every session, so the delegation rules are present even when
-   the user picks another agent.
+2. The session agent is the conductor: `build` and `plan` are the two primary
+   agents OpenCode already ships, and the plugin counts every session without a
+   parent as a conductor, so no separate agent and no `default_agent` entry are
+   needed. The install sets no default and nothing named `swarm-lead` is left to
+   pick.
+3. `instructions`, set by `install.sh`, which injects this repository's
+   `AGENTS.md` into every session, so the delegation rules are present in both
+   `build` and `plan` without a per-agent prompt.
 4. The `description` of each agent, which is what the model reads when it picks a
    subagent. They now say when to use each one rather than only what it is.
    Descriptions stay model-free: `models.mjs` rewrites only the `model` line, so
@@ -274,6 +277,12 @@ permission graph allows it. It just has no reason to; the block is what supplies
 one.
 
 ## Agents
+
+The conductor is the built-in `build` or `plan` agent. The install ships no
+primary agent, so there is no fourth option to pick and no `default_agent` entry.
+Both conductors are mapped to the `lead` tier in `agents`, so a `tier: "same"`
+consult from either reaches the lead band instead of falling through to the
+advisor. These are the subagents either conductor may start:
 
 | Agent | Model | Use |
 | --- | --- | --- |
@@ -300,20 +309,18 @@ cannot silently ship an agent that never replies. `--no-probe`, or
 | `swarm-peer` | same price band as you | the default delegate: bulky reading and self-contained work where judgement matters; may be a better fit for the task than your own model |
 | `swarm-worker` | free flash | lookups, extraction, counting, cheap checks |
 | `swarm-worker-code` | cheap flash | tracing code, judging a diff, why a test fails; may split its own work to `swarm-worker` |
-| `swarm-lead` | cheap flash | splits work, holds at most three children, hands back with a skim |
 | `advisor` | strong model | reads files itself, one decision, never edits |
 
-The chain is up to three deep: the session agent hands a piece to `swarm-lead`,
-the lead hands lookups to `swarm-worker-code` or `swarm-worker`, and
-`swarm-worker-code` may hand its own independent lookups to `swarm-worker`. Work
-comes back up one level at a time, and each level skims the report below it, so
-a cheap mistake is caught before it reaches the model the user is talking to.
+The chain is up to three deep: `build` or `plan` hands a piece to
+`swarm-worker-code`, which may hand its own independent lookups to
+`swarm-worker`. Work comes back up one level at a time, and each level skims the
+report below it, so a cheap mistake is caught before it reaches the model the
+user is talking to.
 
 Depth follows the profile, not a number. A one-line lookup goes to
 `swarm-worker`, which cannot spawn anything, so that branch ends immediately. A
-harder piece goes to `swarm-worker-code`, which may split once. A whole subtask
-goes to `swarm-lead`, which may split again. Choosing the profile by complexity
-is how the chain gets shorter or longer.
+harder piece goes to `swarm-worker-code`, which may split once. Choosing the
+profile by complexity is how the chain gets shorter or longer.
 
 Every agent file carries no `model:` line, so a child starts on whatever model
 the session is already using, which also keeps it on the same provider, because

@@ -243,7 +243,7 @@ export type RetryPlan =
  * Only a child session is routed at all, because the root session keeps the
  * model the user chose. Every tier a subagent can have is included: the old
  * check named `worker` alone, which silently excluded `swarm-worker-code`
- * (mapped to `lead`), `swarm-lead` and `advisor`.
+ * (mapped to `lead`), `swarm-peer` and `advisor`.
  */
 export function retryPlan(input: {
   refusal: Refusal

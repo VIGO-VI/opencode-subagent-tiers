@@ -336,7 +336,7 @@ test("consult walks past a ZDR refusal to the next candidate and records it", as
   const host = harness(
     {
       ...baseTiers,
-      agents: { "swarm-lead": "lead" },
+      agents: { "build": "lead" },
       tiers: {
         lead: {
           pick: {
@@ -362,7 +362,7 @@ test("consult walks past a ZDR refusal to the next candidate and records it", as
   assert.ok(consult, "the consult tool must be registered")
   const result = (await consult.execute(
     { brief: "The first model refused; what next?", question: "Pick a model.", tier: "same" },
-    { agent: "swarm-lead", sessionID: "child" },
+    { agent: "build", sessionID: "child" },
   )) as { content: string; metadata: { model: string } }
 
   assert.equal(host.failures(), 1, "the first candidate was asked and refused")
@@ -441,7 +441,7 @@ test("consult tries the last candidate of a short list instead of reporting it n
     {
       ...baseTiers,
       timeoutMs: 200,
-      agents: { "swarm-lead": "lead" },
+      agents: { "build": "lead" },
       tiers: {
         lead: {
           pick: {
@@ -468,7 +468,7 @@ test("consult tries the last candidate of a short list instead of reporting it n
   await assert.rejects(
     consult.execute(
       { brief: "Every candidate is slow.", question: "Which one?", tier: "same" },
-      { agent: "swarm-lead", sessionID: "child" },
+      { agent: "build", sessionID: "child" },
     ),
     (error: Error) => {
       // The old single deadline left the tail "not tried"; the shared slices
@@ -789,13 +789,13 @@ test("crossProvider false keeps the old fail-and-tell behaviour", async () => {
 })
 
 test("the delegation reminder counts inline tool calls and names the number", async () => {
-  const host = harness({ ...baseTiers, nudge: 2, agents: { "swarm-lead": "lead" } }, [
+  const host = harness({ ...baseTiers, nudge: 2, agents: { "build": "lead" } }, [
     model("root", "base", 1),
   ])
   await start(host)
   const event = {
     sessionID: "root",
-    agent: "swarm-lead",
+    agent: "build",
     system: [] as Array<{ type: string; text: string }>,
   }
   await host.toolBefore({ tool: "read", sessionID: "root" })
@@ -808,15 +808,42 @@ test("the delegation reminder counts inline tool calls and names the number", as
   assert.match(event.system[0]!.text, /spawn a swarm-worker/)
 })
 
+test("a built-in build session conducts without an agents entry", async () => {
+  // The conductor is the built-in agent. It has no tiers.json entry, because
+  // that map routes subagent models; the reminder must key on parentage alone.
+  const host = harness({ ...baseTiers, nudge: 1, agents: {} }, [model("root", "base", 1)])
+  await start(host)
+  await host.toolBefore({ tool: "read", sessionID: "root", agent: "build" })
+  const event = {
+    sessionID: "root",
+    agent: "build",
+    system: [] as Array<{ type: string; text: string }>,
+  }
+  await host.fireContext(event)
+  assert.equal(event.system.length, 1)
+  assert.match(event.system[0]!.text, /^Delegation reminder: 1 inline tool call/)
+})
+
+test("a built-in plan session is blocked without an agents entry", async () => {
+  // Plan is read-only for edits, not for delegation. The hard block must apply
+  // to it exactly as it does to build, or plan would read inline forever.
+  const host = harness({ ...baseTiers, nudge: 1, deny: 1, agents: {} }, [model("root", "base", 1)])
+  await start(host)
+  await assert.rejects(
+    () => host.toolBefore({ tool: "read", sessionID: "root", agent: "plan" }),
+    /Delegation block/,
+  )
+})
+
 test("the reminder escalates while the root keeps working inline", async () => {
-  const host = harness({ ...baseTiers, nudge: 2, agents: { "swarm-lead": "lead" } }, [
+  const host = harness({ ...baseTiers, nudge: 2, agents: { "build": "lead" } }, [
     model("root", "base", 1),
   ])
   await start(host)
   for (let call = 0; call < 4; call++) await host.toolBefore({ tool: "read", sessionID: "root" })
   const event = {
     sessionID: "root",
-    agent: "swarm-lead",
+    agent: "build",
     system: [] as Array<{ type: string; text: string }>,
   }
   await host.fireContext(event)
@@ -845,7 +872,7 @@ test("a child session is never reminded or blocked", async () => {
 })
 
 test("child calls do not move the root session's count", async () => {
-  const host = harness({ ...baseTiers, nudge: 2, agents: { "swarm-lead": "lead" } }, [
+  const host = harness({ ...baseTiers, nudge: 2, agents: { "build": "lead" } }, [
     model("root", "base", 1),
   ])
   await start(host)
@@ -855,7 +882,7 @@ test("child calls do not move the root session's count", async () => {
   }
   const event = {
     sessionID: "root",
-    agent: "swarm-lead",
+    agent: "build",
     system: [] as Array<{ type: string; text: string }>,
   }
   await host.fireContext(event)
@@ -867,16 +894,16 @@ test("a session whose record cannot be read is never blocked", async () => {
   // The lookup is the only way to tell a root from a child. A failure must not
   // turn a child into a conductor, so enforcement stands down for that call
   // and the answer is not cached.
-  const host = harness({ ...baseTiers, nudge: 1, agents: { "swarm-lead": "lead" } }, [
+  const host = harness({ ...baseTiers, nudge: 1, agents: { "build": "lead" } }, [
     model("root", "base", 1),
   ])
   await start(host)
   for (let call = 0; call < 10; call++) {
-    await host.toolBefore({ tool: "read", sessionID: "ghost", agent: "swarm-lead" })
+    await host.toolBefore({ tool: "read", sessionID: "ghost", agent: "build" })
   }
   const event = {
     sessionID: "ghost",
-    agent: "swarm-lead",
+    agent: "build",
     system: [] as Array<{ type: string; text: string }>,
   }
   await host.fireContext(event)
@@ -884,7 +911,7 @@ test("a session whose record cannot be read is never blocked", async () => {
 })
 
 test("a spawn resets the count", async () => {
-  const host = harness({ ...baseTiers, nudge: 2, agents: { "swarm-lead": "lead" } }, [
+  const host = harness({ ...baseTiers, nudge: 2, agents: { "build": "lead" } }, [
     model("root", "base", 1),
   ])
   await start(host)
@@ -892,7 +919,7 @@ test("a spawn resets the count", async () => {
   await host.toolBefore({ tool: "subagent", sessionID: "root" })
   const event = {
     sessionID: "root",
-    agent: "swarm-lead",
+    agent: "build",
     system: [] as Array<{ type: string; text: string }>,
   }
   await host.fireContext(event)
@@ -908,7 +935,7 @@ test("a spawn resets the count", async () => {
 
 test("nudge false and nudge zero both register no reminder", async () => {
   for (const nudge of [false, 0]) {
-    const host = harness({ ...baseTiers, nudge, agents: { "swarm-lead": "lead" } }, [
+    const host = harness({ ...baseTiers, nudge, agents: { "build": "lead" } }, [
       model("root", "base", 1),
     ])
     await start(host)
@@ -917,7 +944,7 @@ test("nudge false and nudge zero both register no reminder", async () => {
 })
 
 test("hard delegation block: three nudge intervals deny a tool call", async () => {
-  const host = harness({ ...baseTiers, nudge: 2, agents: { "swarm-lead": "lead" } }, [
+  const host = harness({ ...baseTiers, nudge: 2, agents: { "build": "lead" } }, [
     model("root", "base", 1),
   ])
   await start(host)
@@ -925,41 +952,41 @@ test("hard delegation block: three nudge intervals deny a tool call", async () =
   // (3 x nudge = 6) is denied: execute.before throws, which the plugin API
   // turns into a Tool.Error for the model.
   for (let call = 0; call < 5; call++) {
-    await host.toolBefore({ tool: "read", sessionID: "root", agent: "swarm-lead" })
+    await host.toolBefore({ tool: "read", sessionID: "root", agent: "build" })
   }
   await assert.rejects(
-    () => host.toolBefore({ tool: "shell", sessionID: "root", agent: "swarm-lead" }),
+    () => host.toolBefore({ tool: "shell", sessionID: "root", agent: "build" }),
     /Delegation block: 6 inline tool calls since the last spawn.*DENIED.*explain_no_subagent/,
   )
 })
 
 test("spawning a subagent lifts the block", async () => {
-  const host = harness({ ...baseTiers, nudge: 2, agents: { "swarm-lead": "lead" } }, [
+  const host = harness({ ...baseTiers, nudge: 2, agents: { "build": "lead" } }, [
     model("root", "base", 1),
   ])
   await start(host)
   for (let call = 0; call < 5; call++) {
-    await host.toolBefore({ tool: "read", sessionID: "root", agent: "swarm-lead" })
+    await host.toolBefore({ tool: "read", sessionID: "root", agent: "build" })
   }
   await assert.rejects(
-    () => host.toolBefore({ tool: "read", sessionID: "root", agent: "swarm-lead" }),
+    () => host.toolBefore({ tool: "read", sessionID: "root", agent: "build" }),
     /Delegation block/,
   )
   // A spawn is delegation: it clears the counter, so the block is gone.
-  await host.toolBefore({ tool: "subagent", sessionID: "root", agent: "swarm-lead" })
-  await host.toolBefore({ tool: "read", sessionID: "root", agent: "swarm-lead" })
+  await host.toolBefore({ tool: "subagent", sessionID: "root", agent: "build" })
+  await host.toolBefore({ tool: "read", sessionID: "root", agent: "build" })
 })
 
 test("explain_no_subagent lifts the block and records the reason", async () => {
-  const host = harness({ ...baseTiers, nudge: 2, agents: { "swarm-lead": "lead" } }, [
+  const host = harness({ ...baseTiers, nudge: 2, agents: { "build": "lead" } }, [
     model("root", "base", 1),
   ])
   await start(host)
   for (let call = 0; call < 5; call++) {
-    await host.toolBefore({ tool: "read", sessionID: "root", agent: "swarm-lead" })
+    await host.toolBefore({ tool: "read", sessionID: "root", agent: "build" })
   }
   await assert.rejects(
-    () => host.toolBefore({ tool: "read", sessionID: "root", agent: "swarm-lead" }),
+    () => host.toolBefore({ tool: "read", sessionID: "root", agent: "build" }),
     /Delegation block/,
   )
   const tool = host.tools.get("explain_no_subagent")
@@ -970,7 +997,7 @@ test("explain_no_subagent lifts the block and records the reason", async () => {
   }
   assert.match(result.content, /Delegation block lifted/)
   // The block is gone: a normal tool call no longer throws.
-  await host.toolBefore({ tool: "read", sessionID: "root", agent: "swarm-lead" })
+  await host.toolBefore({ tool: "read", sessionID: "root", agent: "build" })
 })
 
 test("the block denies reading, not the work that uses what was read", async () => {
@@ -978,118 +1005,118 @@ test("the block denies reading, not the work that uses what was read", async () 
   // no context, so denying them only stopped a session from applying what its
   // reading had already found. Every explanation in the shipped trace was of
   // that shape: mid-patch, one verification command, two PR checks.
-  const host = harness({ ...baseTiers, nudge: 2, agents: { "swarm-lead": "lead" } }, [
+  const host = harness({ ...baseTiers, nudge: 2, agents: { "build": "lead" } }, [
     model("root", "base", 1),
   ])
   await start(host)
   for (let call = 0; call < 5; call++) {
-    await host.toolBefore({ tool: "read", sessionID: "root", agent: "swarm-lead" })
+    await host.toolBefore({ tool: "read", sessionID: "root", agent: "build" })
   }
   await assert.rejects(
-    () => host.toolBefore({ tool: "read", sessionID: "root", agent: "swarm-lead" }),
+    () => host.toolBefore({ tool: "read", sessionID: "root", agent: "build" }),
     /This "read" call is DENIED/,
   )
-  await host.toolBefore({ tool: "edit", sessionID: "root", agent: "swarm-lead" })
-  await host.toolBefore({ tool: "write", sessionID: "root", agent: "swarm-lead" })
-  await host.toolBefore({ tool: "handoff", sessionID: "root", agent: "swarm-lead" })
+  await host.toolBefore({ tool: "edit", sessionID: "root", agent: "build" })
+  await host.toolBefore({ tool: "write", sessionID: "root", agent: "build" })
+  await host.toolBefore({ tool: "handoff", sessionID: "root", agent: "build" })
 })
 
 test("work that costs no context never moves the counter", async () => {
-  const host = harness({ ...baseTiers, nudge: 2, agents: { "swarm-lead": "lead" } }, [
+  const host = harness({ ...baseTiers, nudge: 2, agents: { "build": "lead" } }, [
     model("root", "base", 1),
   ])
   await start(host)
   for (let call = 0; call < 30; call++) {
-    await host.toolBefore({ tool: "edit", sessionID: "root", agent: "swarm-lead" })
+    await host.toolBefore({ tool: "edit", sessionID: "root", agent: "build" })
   }
   const event = {
     sessionID: "root",
-    agent: "swarm-lead",
+    agent: "build",
     system: [] as Array<{ type: string; text: string }>,
   }
   await host.fireContext(event)
   assert.equal(event.system.length, 0, "edits spent no context, so there is nothing to remind")
-  await host.toolBefore({ tool: "read", sessionID: "root", agent: "swarm-lead" })
+  await host.toolBefore({ tool: "read", sessionID: "root", agent: "build" })
 })
 
 test("an unknown tool is allowed at the ceiling", async () => {
-  const host = harness({ ...baseTiers, nudge: 2, agents: { "swarm-lead": "lead" } }, [
+  const host = harness({ ...baseTiers, nudge: 2, agents: { "build": "lead" } }, [
     model("root", "base", 1),
   ])
   await start(host)
   for (let call = 0; call < 6; call++) {
-    await host.toolBefore({ tool: "read", sessionID: "root", agent: "swarm-lead" }).catch(() => {})
+    await host.toolBefore({ tool: "read", sessionID: "root", agent: "build" }).catch(() => {})
   }
-  await host.toolBefore({ tool: "some_future_tool", sessionID: "root", agent: "swarm-lead" })
+  await host.toolBefore({ tool: "some_future_tool", sessionID: "root", agent: "build" })
 })
 
 test("a namespaced read is denied by its last segment", async () => {
-  const host = harness({ ...baseTiers, nudge: 2, agents: { "swarm-lead": "lead" } }, [
+  const host = harness({ ...baseTiers, nudge: 2, agents: { "build": "lead" } }, [
     model("root", "base", 1),
   ])
   await start(host)
   for (let call = 0; call < 5; call++) {
-    await host.toolBefore({ tool: "read", sessionID: "root", agent: "swarm-lead" })
+    await host.toolBefore({ tool: "read", sessionID: "root", agent: "build" })
   }
   await assert.rejects(
-    () => host.toolBefore({ tool: "tools.read", sessionID: "root", agent: "swarm-lead" }),
+    () => host.toolBefore({ tool: "tools.read", sessionID: "root", agent: "build" }),
     /Delegation block/,
   )
 })
 
 test("an inline list replaces the default set", async () => {
-  const host = harness({ ...baseTiers, nudge: 2, inline: ["read"], agents: { "swarm-lead": "lead" } }, [
+  const host = harness({ ...baseTiers, nudge: 2, inline: ["read"], agents: { "build": "lead" } }, [
     model("root", "base", 1),
   ])
   await start(host)
   for (let call = 0; call < 5; call++) {
-    await host.toolBefore({ tool: "read", sessionID: "root", agent: "swarm-lead" })
+    await host.toolBefore({ tool: "read", sessionID: "root", agent: "build" })
   }
   await assert.rejects(
-    () => host.toolBefore({ tool: "read", sessionID: "root", agent: "swarm-lead" }),
+    () => host.toolBefore({ tool: "read", sessionID: "root", agent: "build" }),
     /Delegation block/,
   )
-  await host.toolBefore({ tool: "shell", sessionID: "root", agent: "swarm-lead" })
+  await host.toolBefore({ tool: "shell", sessionID: "root", agent: "build" })
 })
 
 test("inline false or empty leaves the reminders without the block", async () => {
   for (const inline of [false, []]) {
     const host = harness(
-      { ...baseTiers, nudge: 2, inline, agents: { "swarm-lead": "lead" } },
+      { ...baseTiers, nudge: 2, inline, agents: { "build": "lead" } },
       [model("root", "base", 1)],
     )
     await start(host)
     assert.equal(host.tools.get("explain_no_subagent"), undefined, "nothing to deny, no justification tool")
     for (let call = 0; call < 20; call++) {
-      await host.toolBefore({ tool: "read", sessionID: "root", agent: "swarm-lead" })
+      await host.toolBefore({ tool: "read", sessionID: "root", agent: "build" })
     }
   }
 })
 
 test("deny false and deny zero keep only the soft reminders", async () => {
   for (const deny of [false, 0]) {
-    const host = harness({ ...baseTiers, nudge: 2, deny, agents: { "swarm-lead": "lead" } }, [
+    const host = harness({ ...baseTiers, nudge: 2, deny, agents: { "build": "lead" } }, [
       model("root", "base", 1),
     ])
     await start(host)
     for (let call = 0; call < 20; call++) {
-      await host.toolBefore({ tool: "read", sessionID: "root", agent: "swarm-lead" })
+      await host.toolBefore({ tool: "read", sessionID: "root", agent: "build" })
     }
     assert.equal(host.tools.get("explain_no_subagent"), undefined, "no justification tool when the block is off")
   }
 })
 
 test("the context hook warns that the block is active at the deny threshold", async () => {
-  const host = harness({ ...baseTiers, nudge: 2, agents: { "swarm-lead": "lead" } }, [
+  const host = harness({ ...baseTiers, nudge: 2, agents: { "build": "lead" } }, [
     model("root", "base", 1),
   ])
   await start(host)
   for (let call = 0; call < 6; call++) {
-    await host.toolBefore({ tool: "read", sessionID: "root", agent: "swarm-lead" }).catch(() => {})
+    await host.toolBefore({ tool: "read", sessionID: "root", agent: "build" }).catch(() => {})
   }
   const event = {
     sessionID: "root",
-    agent: "swarm-lead",
+    agent: "build",
     system: [] as Array<{ type: string; text: string }>,
   }
   await host.fireContext(event)
