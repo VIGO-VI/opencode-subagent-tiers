@@ -110,16 +110,31 @@ type Options = {
   nudge?: boolean | number
   /**
    * Hard enforcement, the third tier the soft reminders cannot reach. When the
-   * root session has run this many tool calls since its last subagent spawn,
-   * `execute.before` DENIES every further tool call by throwing, until the
+   * root session has run this many inline tool calls since its last subagent
+   * spawn, `execute.before` DENIES the next inline call by throwing, until the
    * session either spawns a subagent or calls `explain_no_subagent` with a
    * one-line reason; either resets the counter. A child session is never
    * counted or blocked. Defaults to `nudge * 3`
    * (15 with the default nudge), so the escalation is remind at 5, stern at 10,
    * block at 15. A number sets the threshold, `false` and `0` disable the hard
    * block and leave only the soft system-prompt reminders.
+   *
+   * The block denies reading, not working. It asks one question: would this
+   * call pull more text into the conductor's context? A denied edit, write,
+   * handoff or final answer never made a session delegate, and it did stop the
+   * session from finishing what its reading had already found.
    */
   deny?: boolean | number
+  /**
+   * The tools the hard block denies at its ceiling, and the only tools it
+   * counts on the way there. Defaults to the ones that load bulk text:
+   * `read`, `shell`, `grep`, `glob`, `list`, `ls`, `webfetch`, `websearch` and
+   * `execute`, the last because Code Mode can reach all the others. An array
+   * replaces the list, `false` or `[]` denies nothing and leaves the soft
+   * reminders only, and a tool the list does not name is always allowed,
+   * because a gate must not break a tool it has never heard of.
+   */
+  inline?: boolean | string[]
   /**
    * Where a handoff report is delivered. `parent` posts it into the parent
    * session through the session API, so delivery cannot be lost or paraphrased
@@ -1099,7 +1114,37 @@ export default Plugin.define({
         : "tier-router: delegation block off (soft reminders only)",
     )
 
-    if (denyEvery > 0) {
+    // The block asks one question of a call: would it pull more text into the
+    // conductor's context? The default list is the tools that do, plus
+    // `execute`, because Code Mode can reach the rest of them through the
+    // catalog. Work that costs no context is left alone, and so is any tool
+    // this plugin has never heard of: a gate that breaks an unknown tool is
+    // worse than a gate that misses one.
+    const INLINE_TOOLS = [
+      "read",
+      "shell",
+      "grep",
+      "glob",
+      "list",
+      "ls",
+      "webfetch",
+      "websearch",
+      "execute",
+    ]
+    const inlineTools =
+      options.inline === false
+        ? new Set<string>()
+        : Array.isArray(options.inline)
+          ? new Set(options.inline.map(String))
+          : new Set(INLINE_TOOLS)
+    // A block with nothing to deny is a reminder, so it must not register the
+    // justification tool or claim to be active in the system prompt.
+    const denyActive = denyEvery > 0 && inlineTools.size > 0
+    if (denyEvery > 0 && !denyActive) {
+      trace.line("tier-router: delegation block inert, no inline tools to deny: soft reminders only")
+    }
+
+    if (denyActive) {
       // "Explain why" has to be a tool: this plugin version has no chat.message
       // hook, so the only way a blocked model can lift the block without spawning
       // is to call a tool whose name is exempted in execute.before below.
@@ -1159,19 +1204,28 @@ export default Plugin.define({
           // already the delegation; its own agent step budget is what limits
           // it, and the plugin must not spend that budget on nesting.
           if (await isDelegationChild(session)) return
+          // Count the calls the gate polices, not every call. An edit, a write,
+          // a handoff or the answer costs no context, so letting it move the
+          // counter would march a session into a block that its own unrelated
+          // work earned, which is how the first version denied commits.
+          const tool = String(event.tool)
+          const bare = tool.slice(tool.lastIndexOf(".") + 1)
+          if (!inlineTools.has(bare)) return
           if (calls.size > 1000) calls.clear()
           const since = (calls.get(session) ?? 0) + 1
           calls.set(session, since)
           // Hard enforcement. A rejected execute.before becomes a Tool.Error for
           // the model (only execute.before may reject a call), so throwing here
           // denies this tool call. Only the two escape hatches above lift it.
-          if (denyEvery > 0 && since >= denyEvery) {
+          if (denyActive && since >= denyEvery) {
             throw new Error(
-              `Delegation block: ${since} tool calls since the last spawn and no subagent. ` +
-                `This "${event.tool}" call is DENIED. You must either (1) spawn a subagent ` +
-                "(swarm-worker / swarm-peer / swarm-worker-code) for the remaining work, or " +
-                "(2) call explain_no_subagent with a one-line reason why this step cannot be " +
-                "delegated. The block lifts as soon as you do either; it does not time out.",
+              `Delegation block: ${since} inline tool calls since the last spawn and no subagent. ` +
+                `This "${tool}" call is DENIED because it would pull more text into your context. ` +
+                "You must either (1) spawn a subagent (swarm-worker / swarm-peer / swarm-worker-code) " +
+                "for the remaining reading, or (2) call explain_no_subagent with a one-line reason why " +
+                "this step cannot be delegated. Edits, writes, commands whose output you already have, " +
+                "a handoff and your answer are NOT denied. The block lifts as soon as you spawn or " +
+                "explain; it does not time out.",
             )
           }
         })
@@ -1198,18 +1252,19 @@ export default Plugin.define({
             // Level 1 suggests, level 2 stops pretending the session will
             // delegate on its own, level 3 warns that the next tool call is
             // actually blocked until it delegates or explains.
-            const blocked = denyEvery > 0 && since >= denyEvery
+            const blocked = denyActive && since >= denyEvery
             const escalated = since >= nudgeEvery * 2
             event.system.push({
               type: "text",
               text: blocked
-                ? `Delegation block ACTIVE: ${since} tool calls since the last spawn. ` +
-                  "Further tool calls are DENIED until you spawn a subagent now, or call " +
-                  "explain_no_subagent with a one-line reason. Do one of them before the next tool call."
+                ? `Delegation block ACTIVE: ${since} inline tool calls since the last spawn. ` +
+                  `Further reading is DENIED (${[...inlineTools].join(", ")}); edits, writes, ` +
+                  "a handoff and your answer still work. Spawn a subagent now, or call " +
+                  "explain_no_subagent with a one-line reason. Do one of them before the next read."
                 : escalated
-                  ? `Delegation reminder: ${since} tool calls since the last spawn. Stop reading inline. ` +
+                  ? `Delegation reminder: ${since} inline tool calls since the last spawn. Stop reading inline. ` +
                     "Spawn a swarm-worker now for the remaining reading, or a swarm-peer when the judgement matters."
-                  : `Delegation reminder: ${since} tool calls since the last spawn. If this task needs more ` +
+                  : `Delegation reminder: ${since} inline tool calls since the last spawn. If this task needs more ` +
                     "than one file read or shell call, spawn a swarm-worker for that reading now. Workers run on a free model.",
             })
             if (!reminding.has(session)) {
