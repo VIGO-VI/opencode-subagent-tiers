@@ -3,6 +3,10 @@
 This repository installs a cheap delegation stack for OpenCode. When the
 `tier-router` plugin is active, follow these rules.
 
+The conductor is the built-in `build` or `plan` agent. The plugin counts any
+session without a parent as one, and the install ships no primary agent and sets
+no `default_agent`, so there is no fourth option to pick.
+
 **Your first action on a task larger than a single question is to spawn a worker
 for the reading.** Plan the split before you open a file, not after the sixth
 one. Everything below explains how.

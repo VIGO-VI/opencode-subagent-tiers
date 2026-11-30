@@ -47,6 +47,13 @@ offer_repair() {
 }
 
 mkdir -p "$config_dir/agents"
+# swarm-lead used to be the installed default agent. The conductor is now the
+# built-in build or plan agent, so the file is retired. An upgrade has to remove
+# the stale copy, because OpenCode would otherwise keep offering the option.
+if [ -f "$config_dir/agents/swarm-lead.md" ]; then
+  rm -f "$config_dir/agents/swarm-lead.md"
+  echo "removed retired agent swarm-lead.md"
+fi
 for file in "$here"/agents/*.md; do
   cp "$file" "$config_dir/agents/$(basename "$file")"
   echo "installed agent $(basename "$file")"
@@ -129,6 +136,13 @@ for (const name of fs.readdirSync(agentsDir).filter((file) => file.endsWith(".md
   graph.set(id, [...allowed])
 }
 
+// The conductor is a built-in agent (build or plan) and has no file here. It may
+// spawn any installed agent, so add that root edge. Without it, retiring
+// swarm-lead.md would lower the ceiling and cut swarm-worker-code off from its
+// own worker.
+const installed = [...graph.keys()]
+for (const conductor of ["build", "plan"]) graph.set(conductor, installed)
+
 function longest(from, seen = new Set()) {
   if (seen.has(from)) return 0
   const next = graph.get(from) ?? []
@@ -161,11 +175,14 @@ if (experimental !== undefined && (experimental === null || typeof experimental 
 }
 config.experimental = { ...(experimental ?? {}), subagent_depth: depth }
 
-// Run new sessions as the conductor and hand every session the delegation rules,
-// so a fresh session uses the workers without being told each time. The README
-// names the same agent in "What makes an agent actually delegate"; if this value
-// changes, that list changes with it.
-config.default_agent = "swarm-lead"
+// The conductor is the built-in build or plan agent, so no primary agent is
+// installed and default_agent is left unset. An older install set swarm-lead
+// here; keeping that name after removing the file would point a new session at
+// an agent that no longer exists.
+if (config.default_agent === "swarm-lead") delete config.default_agent
+// Hand every session the delegation rules, so build and plan both conduct
+// without being told each time. The README names the same instructions in
+// "What makes an agent actually delegate"; if this changes, that list changes.
 const rules = `${projectDir}/AGENTS.md`
 const instructions = Array.isArray(config.instructions) ? config.instructions : []
 if (!instructions.includes(rules)) instructions.push(rules)

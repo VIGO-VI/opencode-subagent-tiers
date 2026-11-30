@@ -245,10 +245,11 @@
   "agents": {
     "swarm-worker": "worker",
     "swarm-worker-code": "lead",
-    "swarm-lead": "lead",
     "swarm-peer": "peer",
     "advisor": "advisor",
-    "explore": "worker"
+    "explore": "worker",
+    "build": "lead",
+    "plan": "lead"
   },
   "pricing": {
     "_comment": "Declare what a model costs you when it differs from list price. Example: a Claude plan makes anthropic/* free; a BYOK key can make a provider cheaper.",
