@@ -15,6 +15,7 @@ import {
   inferLocalRank,
   isLocalProvider,
   blendedPrice,
+  connectionCovers,
   modelKey,
   parseModel,
   effectivePick,
@@ -507,8 +508,44 @@ export default Plugin.define({
       })
     }
 
+    /**
+     * Which providers a subscription already covers, read from the connection
+     * rather than configured. OAuth is a plan the owner already pays for, a key
+     * is per token, and a credit wallet is prepaid so it stays paid. A provider
+     * whose connection cannot be read stays paid, which is the safe direction: a
+     * wasted attempt rather than a surprise bill.
+     */
+    async function coverage(): Promise<Map<string, boolean>> {
+      const integrations = new Map<string, string | undefined>()
+      try {
+        const result = (await ctx.provider.list()) as unknown as {
+          data?: Array<{ id?: string; integrationID?: string }>
+        }
+        for (const provider of result.data ?? []) {
+          if (provider.id) integrations.set(provider.id, provider.integrationID)
+        }
+      } catch {
+        // The catalogue is still useful without the provider list.
+      }
+      const covered = new Map<string, boolean>()
+      for (const [providerID, integrationID] of integrations) {
+        if (!integrationID) {
+          covered.set(providerID, false)
+          continue
+        }
+        try {
+          const connection = await ctx.integration?.connection?.active(integrationID)
+          covered.set(providerID, connectionCovers(providerID, connection))
+        } catch {
+          covered.set(providerID, false)
+        }
+      }
+      return covered
+    }
+
     async function catalogue(): Promise<Candidate[]> {
       const { data } = await ctx.model.list()
+      const covered = await coverage()
       const list: Candidate[] = []
       for (const model of data) {
         if (model.enabled === false) continue
@@ -520,11 +557,15 @@ export default Plugin.define({
         const mode = settings.mode
         if (mode === "cloud" && local) continue
         if (mode === "local" && !local) continue
+        const price = declared === 0 && local ? inferLocalPrice(model.id, context) : declared
+        const klass: "free" | "included" | "paid" =
+          price === 0 ? "free" : covered.get(model.providerID) ? "included" : "paid"
         list.push({
           ref: { providerID: model.providerID, id: model.id },
           id: model.id,
           providerID: model.providerID,
-          price: declared === 0 && local ? inferLocalPrice(model.id, context) : declared,
+          price,
+          class: klass,
           tools: model.capabilities?.tools !== false,
           context,
           released: Number(model.time?.released ?? 0),
@@ -1524,9 +1565,17 @@ export default Plugin.define({
               usableTail,
             )
           : ordered
-        // Every candidate is on this provider now, so the group only separates
-        // free from paid; the provider half stays for the trace's shape.
-        const group = (candidate: Resolved) => ((priceOf.get(modelKey(candidate.ref)) ?? 1) === 0 ? 0 : 2)
+        // Every candidate is on this provider now, so the group orders by class:
+        // free, subscription-covered, then per-token. The provider half stays for
+        // the trace's shape.
+        const classOf = new Map<string, "free" | "included" | "paid">()
+        for (const model of models) {
+          classOf.set(modelKey(model.ref), model.class ?? (model.price === 0 ? "free" : "paid"))
+        }
+        const group = (candidate: Resolved) => {
+          const klass = classOf.get(modelKey(candidate.ref))
+          return klass === "free" ? 0 : klass === "included" ? 1 : 2
+        }
         // The paid floor is last, as the issue asks: an in-band candidate is
         // preferred even when the floor shares the session's own provider.
         const candidates = [...reachable].sort(

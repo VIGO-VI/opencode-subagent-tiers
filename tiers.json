@@ -41,7 +41,7 @@
               1.4
             ],
             "prefer": "value",
-            "freeSlots": 0
+            "freeSlots": 2
           },
           "code-go": {
             "ratio": [
@@ -49,7 +49,7 @@
               1.4
             ],
             "prefer": "value",
-            "freeSlots": 0
+            "freeSlots": 2
           },
           "review": {
             "ratio": [
@@ -57,7 +57,7 @@
               1.5
             ],
             "prefer": "value",
-            "freeSlots": 0
+            "freeSlots": 2
           },
           "lookup": {
             "prefer": "cost"
@@ -168,6 +168,8 @@
         ],
         "prefer": "value",
         "limit": 8,
+        "freeSlots": 0,
+        "includedSlots": 0,
         "deny": [
           "*router*",
           "*pareto*"

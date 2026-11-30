@@ -547,6 +547,33 @@ fallback when a tier has nothing left on its provider. The test suite refuses an
 model line in the checkout, because a committed pin is a literal that outlives
 its provider; install is what writes one, from the catalog that exists today.
 
+### Free, then subscription, then paid
+
+Every catalogue model carries a class. `free` is list price 0. `included` is a
+model a subscription the owner already pays for covers, so it costs nothing at
+the margin but spends an allowance. `paid` is billed per token.
+
+The class decides the walk before quality does. `freeSlots` free candidates lead,
+then `includedSlots` subscription ones, then the paid class, and any cheap
+candidate left over stays at the end as a last resort. Quality still orders the
+candidates inside each class. `includedSlots` defaults to 2, and setting it to 0
+keeps subscription models behind the paid ones, which is how the advisor stays
+expensive. A `prefer: "quality"` tier keeps the plain score order and ignores the
+classes, because it was asked for the best model rather than the cheapest.
+
+The price band applies to the paid class only. A free model sits at ratio 0, below
+every lower bound, so a band that started above zero used to hide every free
+candidate from a tier. It no longer does.
+
+Coverage is read, not configured. A provider whose integration is connected with
+OAuth is treated as a plan, a key is treated as per token, and a credit wallet is
+treated as prepaid and stays paid. The wallet ids are `opencode`,
+`console-openrouter` and `openrouter`. An unreadable connection stays paid, so a
+failed probe costs an attempt, never a bill.
+
+`classes: false` turns the order off. The installer uses it because the model line
+chooses a provider pool rather than the model to run.
+
 ### When list price is not your price
 
 The catalog price is the published rate. What a model costs this machine can be
