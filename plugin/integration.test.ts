@@ -147,6 +147,8 @@ const baseTiers = {
   fallback: "advisor",
   log: false,
   nudge: false,
+  // These tests exercise paid routing, which the shipped default refuses.
+  allowPaidFallback: true,
 }
 
 test("a paid ZDR refusal fails a lead-tier subagent over to a warm free sibling", async () => {
@@ -531,7 +533,8 @@ test("the issue's 'Model unavailable' refusal moves to a sibling, not to a parke
   assert.deepEqual(failed.decision, { retry: true, delay: 1_500 })
 
   const cooldown = host.storage.get("cooldown") as Record<string, { until: number }>
-  assert.ok((cooldown["opencode/iceman-free"]?.until ?? 0) > Date.now() + 71 * 3_600_000)
+  assert.ok((cooldown["opencode/iceman-free"]?.until ?? 0) > Date.now() + 14 * 60_000)
+  assert.ok((cooldown["opencode/iceman-free"]?.until ?? 0) < Date.now() + 16 * 60_000)
   assert.equal(cooldown["provider:opencode:free"], undefined, "one unserved id must not park its provider")
 
   const next = {

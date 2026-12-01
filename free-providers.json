@@ -1,0 +1,149 @@
+{
+  "checkedAt": "2026-12-01",
+  "nextCheck": "2027-01-01",
+  "cadenceDays": 30,
+  "note": "Free-tier facts expire. Re-run the free-provider-scan skill on the cadence, or when a model starts failing.",
+  "providers": [
+    {
+      "id": "google",
+      "name": "Google AI Studio",
+      "status": "active",
+      "freeModels": [
+        "gemini-3.8-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "gemini-2.5-flash-lite"
+      ],
+      "modelsVerified": false,
+      "limits": "per-model free-tier limits are not published on the docs page",
+      "source": "https://ai.google.dev/gemini-api/docs/pricing",
+      "checkedAt": "2026-12-01",
+      "nextCheck": "2027-01-01",
+      "notes": "Free tier is account-level. Confirm each id in AI Studio before trusting the list."
+    },
+    {
+      "id": "cloudflare-workers-ai",
+      "name": "Cloudflare Workers AI",
+      "status": "active",
+      "freeModels": [],
+      "modelsVerified": false,
+      "limits": "10,000 Neurons per day on the free and paid Workers plans",
+      "source": "https://developers.cloudflare.com/workers-ai/platform/pricing/",
+      "checkedAt": "2026-12-01",
+      "nextCheck": "2027-01-01",
+      "notes": "Do not mark the paid-billing models as free. Known exclusions: @cf/thinkingmachines/inkling-2-small, @cf/deepseek-ai/deepseek-v4.1-flash-1017, @cf/deepseek-ai/deepseek-v4-flash-0731, @cf/moonshotai/kimi-k2.6, @cf/moonshotai/kimi-k2.7-code, @cf/zai-org/glm-5.2, @cf/zai-org/glm-5.3, @cf/zai-org/glm-5.3-flash, @cf/deepseek-ai/deepseek-v4-pro-0813."
+    },
+    {
+      "id": "zai",
+      "name": "Z.ai",
+      "status": "active",
+      "freeModels": [
+        "glm-4.5-flash",
+        "glm-4.7-flash",
+        "glm-4.6v-flash"
+      ],
+      "modelsVerified": true,
+      "limits": "not published for the free Flash models",
+      "source": "https://docs.z.ai/guides/overview/pricing",
+      "checkedAt": "2026-12-01",
+      "nextCheck": "2027-01-01",
+      "notes": "GLM-4.7-FlashX is paid. Do not use freeProviders for zai: it marks the whole catalogue free, including GLM-4.5 and GLM-5.3."
+    },
+    {
+      "id": "cohere",
+      "name": "Cohere",
+      "status": "active",
+      "freeModels": [],
+      "modelsVerified": false,
+      "limits": "1,000 API calls per month on the trial key, 20 requests per minute on chat",
+      "source": "https://docs.cohere.com/docs/rate-limits",
+      "checkedAt": "2026-12-01",
+      "nextCheck": "2027-01-01",
+      "notes": "Trial data may be used for research and improvement. The deletion and opt-out commitments are paid-tier."
+    },
+    {
+      "id": "nvidia",
+      "name": "NVIDIA NIM",
+      "status": "active",
+      "freeModels": [],
+      "modelsVerified": false,
+      "limits": "trial access, no fixed allowance published",
+      "source": "https://build.nvidia.com",
+      "checkedAt": "2026-12-01",
+      "nextCheck": "2027-01-01",
+      "notes": "Trial terms allow NVIDIA to use inputs and outputs to improve its models, with no trial opt-out."
+    },
+    {
+      "id": "console-openrouter",
+      "name": "OpenRouter",
+      "status": "active",
+      "freeModels": [],
+      "modelsVerified": false,
+      "limits": "20 RPM and 50 RPD under 10 credits, 1,000 RPD at 10 or more",
+      "source": "https://openrouter.ai/docs/api-reference/limits",
+      "checkedAt": "2026-12-01",
+      "nextCheck": "2027-01-01",
+      "notes": "Free models carry the :free suffix. Free endpoints may train on request data by default."
+    },
+    {
+      "id": "github-models",
+      "name": "GitHub Models",
+      "status": "untested",
+      "freeModels": [],
+      "modelsVerified": false,
+      "limits": "not stated",
+      "source": "https://models.github.ai/inference",
+      "checkedAt": "2026-12-01",
+      "nextCheck": "2027-01-01",
+      "notes": "Not a first-class OpenCode connection. Needs a fine-grained PAT with models:read and a custom OpenAI-compatible provider."
+    },
+    {
+      "id": "sambanova",
+      "name": "SambaNova Cloud",
+      "status": "candidate",
+      "freeModels": [],
+      "modelsVerified": false,
+      "limits": "20 RPM, 20 RPD and 200K TPD per model, preview tier",
+      "source": "https://cloud.sambanova.ai",
+      "checkedAt": "2026-12-01",
+      "nextCheck": "2027-01-01",
+      "notes": "Recurring and card-free, but 20 requests a day per model is a trickle."
+    },
+    {
+      "id": "groq",
+      "name": "Groq",
+      "status": "blocked",
+      "freeModels": [],
+      "modelsVerified": false,
+      "limits": "per-model RPM and RPD",
+      "source": "https://console.groq.com/docs/rate-limits",
+      "checkedAt": "2026-12-01",
+      "nextCheck": "2027-01-01",
+      "notes": "Signup refuses the owner's custom email domain. Re-check only if the signup policy changes."
+    },
+    {
+      "id": "mistral",
+      "name": "Mistral",
+      "status": "cut",
+      "freeModels": [],
+      "modelsVerified": false,
+      "limits": "experiment tier, allowance unpublished",
+      "source": "https://console.mistral.ai",
+      "checkedAt": "2026-12-01",
+      "nextCheck": "2027-01-01",
+      "notes": "Requires phone verification, which the owner declined."
+    },
+    {
+      "id": "huggingface",
+      "name": "Hugging Face",
+      "status": "cut",
+      "freeModels": [],
+      "modelsVerified": false,
+      "limits": "prepaid credits or PRO",
+      "source": "https://huggingface.co/docs/inference-providers",
+      "checkedAt": "2026-12-01",
+      "nextCheck": "2027-01-01",
+      "notes": "The router answers a free account with a request to buy credits or subscribe to PRO."
+    }
+  ]
+}

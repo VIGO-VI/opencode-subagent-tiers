@@ -211,10 +211,14 @@ killing the child on its first request.
 
 A refusal is a state rather than a window. A guardrail or data-policy exclusion,
 a model the provider does not serve, or a settings change is recorded for three
-days (72 h) because waiting does not clear it. Money is the exception: an empty
-balance, a 402, or a spend limit is re-checked after four hours, because a
-top-up or a monthly reset turns it back on without anyone editing a setting, and
-a three-day park would outlast the payment that fixed it. A cause known
+days (72 h) on a priced model because waiting does not clear it. A free model
+gets fifteen minutes instead: its bucket refills daily and its endpoints come
+back, so a long ticket would park the fleet the router is meant to prefer, and
+re-testing a zero-price candidate costs nothing. Money is the exception on a
+priced model: an empty balance, a 402, or a spend limit is re-checked after four
+hours, because a top-up or a monthly reset turns it back on without anyone
+editing a setting, and a three-day park would outlast the payment that fixed it.
+A cause known
 only from a bare status or a bad credential gets ten minutes instead, because a
 gone model and a wrong base URL look the same there. A rate limit stays a window
 and never leaves the minutes, whatever its strike count: free tiers limit
@@ -599,6 +603,40 @@ Patterns are wildcards over `provider/model`, the most specific match wins, and
 models appear in the catalog, and one line here declares them free for you. The
 plugin cannot read your contract or your plan, so this part is declared, not
 inferred.
+
+### Where the free supply comes from
+
+Free capacity is a set of accounts, not a catalogue entry. These providers run a
+recurring free tier that asks for no card, and each one joins the rotation once
+it is connected and, when its list price is positive, named in `freeProviders`.
+A provider named there is classified as free regardless of what the catalogue
+charges, which is what makes a no-billing account usable without a pricing hack.
+
+| Provider | Free allowance | Card | Data terms |
+| --- | --- | --- | --- |
+| [Google AI Studio](https://aistudio.google.com) | daily Gemini quota | no | unverified |
+| [Cloudflare Workers AI](https://dash.cloudflare.com) | 10,000 Neurons a day | no | unverified |
+| [Z.ai](https://z.ai) | GLM-4.5-Flash and GLM-4.7-Flash | no | API customers not trained on unless they agree |
+| [Cohere](https://dashboard.cohere.com) | trial keys, rate limited | no | trial data used for research and improvement |
+| [NVIDIA NIM](https://build.nvidia.com) | trial access | no | trial data may improve their models, no opt-out |
+| [OpenRouter](https://openrouter.ai) | free models, 50 requests a day under 10 credits | no | free endpoints may train by default |
+| [GitHub Models](https://github.com/marketplace/models) | free with a GitHub account | no | unverified, untested here |
+
+Hugging Face is absent on purpose: its router answers a free account with a
+request to buy prepaid credits or subscribe to PRO, and neither belongs in a
+no-cost stack. Groq is absent for a duller reason: its signup refuses some
+custom email domains, and an account that cannot be created cannot be used.
+Mistral is absent because its experiment tier wants a phone number, which is a
+cost even when it is not a card.
+
+The last column is the state of the published terms, not a guarantee. A free
+tier is usually free because the provider gets something back, and for several
+of these that something is the prompt. Read the row before sending anything
+private through it.
+
+Free tiers rate limit per model and per account, so the router treats one free
+model per provider as the unit of supply. Two free models on one account share a
+meter even when the catalogue presents them as separate capacity.
 
 ### Ranking data
 

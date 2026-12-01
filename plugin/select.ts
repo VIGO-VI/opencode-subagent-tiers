@@ -28,6 +28,8 @@ export type Candidate = {
    * token. The class decides the walk before quality does.
    */
   class?: "free" | "included" | "paid"
+  /** OpenCode integration/account that owns this provider connection. */
+  accountID?: string
 }
 
 export type Weights = {
@@ -299,7 +301,19 @@ export function pickCandidates(
   // nothing at all (rankings.json missing, or a catalog of brand-new models),
   // keep the pool rather than resolve no tier at all.
   const measured = allowed.filter((model) => (rankFor(table, model) ?? model.derivedRank) !== undefined)
-  const pool2 = measured.length > 0 ? measured : allowed
+  const measuredKeys = new Set(measured.map((model) => modelKey(model)))
+  // Free and subscription-covered models stay eligible even without a benchmark
+  // row. A catalogue expansion must not silently erase the free pool.
+  const pool2 =
+    measured.length > 0
+      ? allowed.filter(
+          (model) =>
+            measuredKeys.has(modelKey(model)) ||
+            model.class === "free" ||
+            model.class === "included" ||
+            model.price === 0,
+        )
+      : allowed
 
   const scored = pool2.map((model) => {
     const ratio = anchorPrice > 0 ? model.price / anchorPrice : 0
@@ -421,7 +435,16 @@ export function pickCandidates(
   if (byClass) {
     const freeSlots = pick.freeSlots ?? 3
     const includedSlots = pick.includedSlots ?? 2
-    const free = sorted.filter((entry) => classOf(entry) === "free")
+    // One free model per provider, at most. Two free models on one account
+    // share the same meter, so the second is the same supply wearing a
+    // different name. The best-ranked one keeps the slot.
+    const seenFree = new Set<string>()
+    const free = sorted.filter((entry) => {
+      if (classOf(entry) !== "free") return false
+      if (seenFree.has(entry.model.providerID)) return false
+      seenFree.add(entry.model.providerID)
+      return true
+    })
     const included = sorted.filter((entry) => classOf(entry) === "included")
     const freeLead = roundRobin(free, freeSlots)
     const includedLead = roundRobin(included, includedSlots)
@@ -518,15 +541,20 @@ export function withPaidTail(
   const pick = spec.pick
   if (!providerID || !pick) return copy
   const have = new Set(copy.map((candidate) => modelKey(candidate.ref)))
-  const paid = pool
+  const eligible = pool
     .filter((model) => model.providerID === providerID)
     .filter((model) => !pick.providers || pick.providers.includes(model.providerID))
     .filter((model) => model.price > 0 && model.tools !== false)
     .filter((model) => !pick.allow || matchesAny(pick.allow, modelKey(model), model.id))
     .filter((model) => !matchesAny(pick.deny, modelKey(model), model.id))
     .filter((model) => pick.minContext === undefined || (model.context ?? Number.POSITIVE_INFINITY) >= pick.minContext)
-    .filter((model) => !have.has(modelKey(model)))
     .sort((a, b) => a.price - b.price || b.released - a.released)
+  // If the walk already reaches the provider's cheapest paid model, the tail
+  // has nothing to add. Without this, a walk that already contains it gets a
+  // more expensive sibling appended as a second "floor".
+  const cheapest = eligible[0]
+  if (!cheapest || have.has(modelKey(cheapest))) return copy
+  const paid = eligible.filter((model) => !have.has(modelKey(model)))
   const tail = (usable ? paid.find(usable) : paid[0]) ?? paid[0]
   if (!tail) return copy
   copy.push({ ref: tail.ref, note: `${modelKey(tail)} ${tail.price} paid tail`, tail: true })

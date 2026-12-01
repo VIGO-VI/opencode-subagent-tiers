@@ -5,6 +5,11 @@
     "advisor"
   ],
   "fallback": "advisor",
+  "mode": "cloud",
+  "freeProviders": [
+    "google",
+    "cloudflare-workers-ai"
+  ],
   "kinds": [
     "general",
     "code",
@@ -255,7 +260,9 @@
   },
   "pricing": {
     "_comment": "Declare what a model costs you when it differs from list price. Example: a Claude plan makes anthropic/* free; a BYOK key can make a provider cheaper.",
-    "console-openrouter/*:free": "free"
+    "console-openrouter/*:free": "free",
+    "zai/glm-4.5-flash": "free",
+    "zai/glm-4.7-flash": "free"
   },
   "handoff": {
     "deliver": "parent",
