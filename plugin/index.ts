@@ -1649,7 +1649,7 @@ export default Plugin.define({
                 fit,
               ),
               spec,
-              models,
+              eligible,
               from,
               usableTail,
             )
@@ -1791,8 +1791,10 @@ export default Plugin.define({
         if (refusal.kind === "rate-limit") {
           const penaltyMs = plan.fixedMs ?? 60_000
           try {
-            await ledger.penalize(`provider:${event.model.providerID}`, penaltyMs)
-            await ledger.penalize(`model:${modelKey(event.model)}`, penaltyMs)
+            // The meter reads bare model keys in freeHeadroom and spendFree.
+            // A prefixed key left the 429 invisible to the quota gate. Provider
+            // scope is already handled by the cooldown list, not by this meter.
+            await ledger.penalize(modelKey(event.model), penaltyMs)
           } catch (error) {
             trace.line(`tier-router: free ledger penalty failed: ${(error as Error)?.message ?? error}`)
           }
@@ -1836,7 +1838,7 @@ export default Plugin.define({
             const unbounded = elsewhere.pick
               ? { ...elsewhere, pick: { ...elsewhere.pick, limit: Number.POSITIVE_INFINITY } }
               : elsewhere
-            const next = resolveCandidates(unbounded, models, anchors.get(sessionID), table, kind, fit).find(
+            const next = resolveCandidates(unbounded, routablePool(models), anchors.get(sessionID), table, kind, fit).find(
               (candidate) =>
                 candidate.ref.providerID !== model.providerID &&
                 !done.has(modelKey(candidate.ref)) &&
