@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import {
+  FREE_REFUSAL_MS,
   MONEY_REFUSAL_MS,
   REFUSAL_COOLDOWN_MS,
   SOFT_REFUSAL_MS,
@@ -33,6 +34,26 @@ test("a ZDR guardrail message is a model refusal with a three-day wait", () => {
   // One model's endpoint pool is excluded. Its siblings have their own pools, so
   // only this model is named and the provider half stays warm.
   assert.deepEqual(cooldownKeys(refusal, paid, 5), ["console-openrouter/nex-agi/nex-n2.6"])
+})
+
+test("a free model's refusal gets a quarter-hour ticket, not a three-day one", () => {
+  const refusal = classifyProviderError({ type: "provider.error", message: ZDR })
+  assert.equal(FREE_REFUSAL_MS, 900_000)
+  assert.equal(cooldownFor(refusal, true), FREE_REFUSAL_MS)
+  assert.equal(cooldownFor(refusal), REFUSAL_COOLDOWN_MS)
+  const plan = retryPlan({
+    refusal,
+    child: true,
+    tier: "lead",
+    knownTier: true,
+    model: free,
+    price: 0,
+    attempt: 1,
+    exhausted: false,
+  })
+  assert.equal(plan.act, true)
+  if (!plan.act) return
+  assert.equal(plan.fixedMs, FREE_REFUSAL_MS)
 })
 
 test("a free refusal leaves its free sibling and the paid half warm", () => {

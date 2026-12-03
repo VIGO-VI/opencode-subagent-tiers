@@ -5,6 +5,7 @@
     "advisor"
   ],
   "fallback": "advisor",
+  "mode": "cloud",
   "kinds": [
     "general",
     "code",
@@ -41,7 +42,7 @@
               1.4
             ],
             "prefer": "value",
-            "freeSlots": 0
+            "freeSlots": 2
           },
           "code-go": {
             "ratio": [
@@ -49,7 +50,7 @@
               1.4
             ],
             "prefer": "value",
-            "freeSlots": 0
+            "freeSlots": 2
           },
           "review": {
             "ratio": [
@@ -57,7 +58,7 @@
               1.5
             ],
             "prefer": "value",
-            "freeSlots": 0
+            "freeSlots": 2
           },
           "lookup": {
             "prefer": "cost"
@@ -168,6 +169,8 @@
         ],
         "prefer": "value",
         "limit": 8,
+        "freeSlots": 0,
+        "includedSlots": 0,
         "deny": [
           "*router*",
           "*pareto*"
@@ -252,8 +255,13 @@
     "plan": "lead"
   },
   "pricing": {
-    "_comment": "Declare what a model costs you when it differs from list price. Example: a Claude plan makes anthropic/* free; a BYOK key can make a provider cheaper.",
-    "console-openrouter/*:free": "free"
+    "_comment": "Declare what a model costs you when it differs from list price. Example: a Claude plan makes anthropic/* free; a BYOK key can make a provider cheaper. Name free models here, not whole providers: a provider that bills for some models must keep them priced so they do not enter the free walk.",
+    "console-openrouter/*:free": "free",
+    "google/gemini-3.5-flash-lite": "free",
+    "google/gemini-3.1-flash-lite": "free",
+    "google/gemini-2.5-flash-lite": "free",
+    "zai/glm-4.5-flash": "free",
+    "zai/glm-4.7-flash": "free"
   },
   "handoff": {
     "deliver": "parent",
