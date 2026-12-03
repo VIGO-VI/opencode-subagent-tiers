@@ -231,12 +231,13 @@ in section 8.
 ### 4.1 Vision is the expensive tool
 
 Images are tokenised, not free. Google's documented behaviour is 258 tokens for
-an image up to 384 pixels, and larger images are tiled, so a 1920x1080 screenshot
-is roughly nine tiles and about 2,322 tokens before any reasoning.
+an image up to 384 pixels, and larger images are tiled into 768x768 squares at
+258 tokens each, so a 1920x1080 screenshot is six tiles, about 1,548 tokens,
+before any reasoning.
 
 Verified: https://ai.google.dev/gemini-api/docs/tokens
 
-For a free worker on a 32K window, one screenshot can be 7% of the context
+For a free worker on a 32K window, one screenshot can be about 5% of the context
 before the task starts. The default should be text extraction, with vision as an
 explicit request rather than a reflex.
 
@@ -244,7 +245,8 @@ explicit request rather than a reflex.
 
 Tool definitions are input tokens. Published measurements put a five-server MCP
 stack at roughly 21,000 tokens before the first user message, and Claude Code's
-tool definitions at roughly 24,000 tokens.
+tool definitions at roughly 15,000 to 20,000 tokens within a cold start of about
+33,000 tokens.
 
 Verified URL: https://agentscamp.com/guides/mcp/mcp-server-token-overhead-benchmark
 Verified URL: https://aiprimetech.io/blog/claude-code-token-overhead-startup/
