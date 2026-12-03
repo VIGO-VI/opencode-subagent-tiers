@@ -176,10 +176,22 @@ if (experimental !== undefined && (experimental === null || typeof experimental 
 config.experimental = { ...(experimental ?? {}), subagent_depth: depth }
 
 // The conductor is the built-in build or plan agent, so no primary agent is
-// installed and default_agent is left unset. An older install set swarm-lead
-// here; keeping that name after removing the file would point a new session at
-// an agent that no longer exists.
-if (config.default_agent === "swarm-lead") delete config.default_agent
+// installed and default_agent is left unset. An older install may name an agent
+// the current checkout no longer installs. Keeping that name points a new
+// session at a ghost, so clear any default that does not resolve to an agent
+// actually present. A default the user chose survives when its agent exists,
+// including an agent this repo does not ship.
+const configAgents = path.join(path.dirname(configPath), "agents")
+const available = new Set(graph.keys())
+if (fs.existsSync(configAgents)) {
+  for (const name of fs.readdirSync(configAgents)) {
+    if (name.endsWith(".md")) available.add(name.replace(/\.md$/, ""))
+  }
+}
+if (typeof config.default_agent === "string" && !available.has(config.default_agent)) {
+  console.log(`cleared stale default_agent ${JSON.stringify(config.default_agent)}`)
+  delete config.default_agent
+}
 // Hand every session the delegation rules, so build and plan both conduct
 // without being told each time. The README names the same instructions in
 // "What makes an agent actually delegate"; if this changes, that list changes.
@@ -190,12 +202,19 @@ config.instructions = instructions
 
 const plugins = Array.isArray(config.plugins) ? config.plugins : []
 const entry = { package: projectDir, options }
-const index = plugins.findIndex((item) =>
-  typeof item === "string" ? item === projectDir : item?.package === projectDir,
-)
-if (index === -1) plugins.push(entry)
-else plugins[index] = entry
-config.plugins = plugins
+// An older install may have registered tier-router from a different checkout.
+// Matching only the current path leaves that stale entry in place and adds a
+// second one, so both load and the old options keep naming retired agents.
+// Replace every tier-router registration with one fresh entry and leave other
+// plugins exactly as they were.
+const isTierRouter = (item) => {
+  const dir = typeof item === "string" ? item : item?.package
+  return (
+    dir === projectDir ||
+    (typeof dir === "string" && fs.existsSync(path.join(dir, "tiers.json")))
+  )
+}
+config.plugins = [...plugins.filter((item) => !isTierRouter(item)), entry]
 
 fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`)
 console.log(`wired ${projectDir} into ${configPath}`)

@@ -200,6 +200,60 @@ test("an upgrade retires swarm-lead and clears the default that named it", () =>
   }
 })
 
+test("an upgrade clears a default agent that is no longer installed", () => {
+  const fixture = setup()
+  try {
+    mkdirSync(fixture.config, { recursive: true })
+    writeFileSync(
+      join(fixture.config, "opencode.json"),
+      JSON.stringify({ $schema: "https://opencode.ai/config.json", default_agent: "retired-conductor" }, null, 2),
+    )
+
+    const result = install(fixture)
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /cleared stale default_agent "retired-conductor"/)
+    assert.equal(readConfig(fixture).default_agent, undefined)
+  } finally {
+    cleanup(fixture)
+  }
+})
+
+test("an upgrade replaces a tier-router registered from another checkout", () => {
+  const fixture = setup()
+  try {
+    const oldCheckout = join(fixture.dir, "old-checkout")
+    mkdirSync(join(oldCheckout, "plugin"), { recursive: true })
+    writeFileSync(join(oldCheckout, "plugin", "index.ts"), "")
+    writeFileSync(join(oldCheckout, "tiers.json"), "{}")
+    mkdirSync(fixture.config, { recursive: true })
+    writeFileSync(
+      join(fixture.config, "opencode.json"),
+      JSON.stringify(
+        {
+          $schema: "https://opencode.ai/config.json",
+          plugins: [
+            { package: "/some/other/plugin" },
+            { package: oldCheckout, options: { agents: { "swarm-lead": "lead" } } },
+          ],
+        },
+        null,
+        2,
+      ),
+    )
+
+    const result = install(fixture)
+    assert.equal(result.status, 0, result.stderr)
+    const config = readConfig(fixture)
+    const tierRouters = config.plugins.filter((item) => item.package !== "/some/other/plugin")
+    assert.equal(tierRouters.length, 1)
+    assert.equal(tierRouters[0].package, fixture.repo)
+    assert.equal(JSON.stringify(config).includes("swarm-lead"), false)
+    assert.equal(config.plugins.some((item) => item.package === "/some/other/plugin"), true)
+  } finally {
+    cleanup(fixture)
+  }
+})
+
 test("an upgrade keeps a default agent the user chose", () => {
   const fixture = setup()
   try {
