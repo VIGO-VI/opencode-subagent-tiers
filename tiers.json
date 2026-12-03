@@ -6,10 +6,6 @@
   ],
   "fallback": "advisor",
   "mode": "cloud",
-  "freeProviders": [
-    "google",
-    "cloudflare-workers-ai"
-  ],
   "kinds": [
     "general",
     "code",
@@ -259,8 +255,11 @@
     "plan": "lead"
   },
   "pricing": {
-    "_comment": "Declare what a model costs you when it differs from list price. Example: a Claude plan makes anthropic/* free; a BYOK key can make a provider cheaper.",
+    "_comment": "Declare what a model costs you when it differs from list price. Example: a Claude plan makes anthropic/* free; a BYOK key can make a provider cheaper. Name free models here, not whole providers: a provider that bills for some models must keep them priced so they do not enter the free walk.",
     "console-openrouter/*:free": "free",
+    "google/gemini-3.5-flash-lite": "free",
+    "google/gemini-3.1-flash-lite": "free",
+    "google/gemini-2.5-flash-lite": "free",
     "zai/glm-4.5-flash": "free",
     "zai/glm-4.7-flash": "free"
   },

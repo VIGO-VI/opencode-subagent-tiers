@@ -607,10 +607,10 @@ inferred.
 ### Where the free supply comes from
 
 Free capacity is a set of accounts, not a catalogue entry. These providers run a
-recurring free tier that asks for no card, and each one joins the rotation once
-it is connected and, when its list price is positive, named in `freeProviders`.
-A provider named there is classified as free regardless of what the catalogue
-charges, which is what makes a no-billing account usable without a pricing hack.
+recurring free tier that asks for no card, and a model joins the rotation once it
+is connected and named by id in `pricing`. A provider that bills for some models
+keeps those priced, so only the named free ids enter the free walk. This is what
+makes a no-billing account usable without marking its whole catalogue free.
 
 | Provider | Free allowance | Card | Data terms |
 | --- | --- | --- | --- |
