@@ -5,11 +5,11 @@
 // later. Install runs this against the copied agents. Usage:
 //   node scripts/models.mjs [--dir <agents dir>] [--dry] [--no-probe]
 import { execFileSync } from "node:child_process"
-import { existsSync } from "node:fs"
-import { readFileSync, writeFileSync, readdirSync } from "node:fs"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join, dirname } from "node:path"
 import { fileURLToPath } from "node:url"
 import {
+  applyPricing,
   blendedPrice,
   inferLocalPrice,
   inferLocalRank,
@@ -161,12 +161,30 @@ function readCatalog() {
 
 const catalog = readCatalog()
 
+const mode = tiers.mode ?? "hybrid"
+const prefer = tiers.prefer ?? "value"
 const pool = catalog
   .filter((m) => m.enabled !== false)
+  .filter((m) => {
+    const local = isLocalProvider(m.providerID)
+    if (mode === "cloud" && local) return false
+    if (mode === "local" && !local) return false
+    return true
+  })
   .map((m) => {
     const context = Number(m.limit?.context ?? 0)
     const local = isLocalProvider(m.providerID)
-    const declared = blendedPrice(m.cost)
+    const declared = applyPricing(blendedPrice(m.cost), tiers.pricing, `${m.providerID}/${m.id}`, m.id)
+    const bias =
+      mode === "hybrid" && prefer === "local"
+        ? local
+          ? 0.7
+          : 1.4
+        : mode === "hybrid" && prefer === "cloud"
+          ? local
+            ? 1.4
+            : 0.7
+          : undefined
     return {
       ref: { providerID: m.providerID, id: m.id },
       id: m.id,
@@ -175,12 +193,14 @@ const pool = catalog
       released: Number(m.time?.released ?? 0),
       tools: m.capabilities?.tools !== false,
       context,
-      derivedRank: local ? inferLocalRank(m.id, context) : undefined,
+      ...(local ? { derivedRank: inferLocalRank(m.id, context) } : {}),
+      ...(bias !== undefined ? { bias } : {}),
     }
   })
 
 const table = { ...(rankings.rank ?? {}) }
-const changed = []// Two agents on one tier share a shortlist, and a probe is a request: ask once.
+const changed = []
+// Two agents on one tier share a shortlist, and a probe is a request: ask once.
 const dead = []
 const answered = new Map()
 function attempt(ref) {
