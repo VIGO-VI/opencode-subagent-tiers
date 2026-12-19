@@ -290,6 +290,11 @@ advisor. These are the subagents either conductor may start:
 
 | Agent | Model | Use |
 | --- | --- | --- |
+| `swarm-peer` | same price band as you | the default delegate: bulky reading and self-contained work where judgement matters; may be a better fit for the task than your own model |
+| `swarm-worker` | free flash | lookups, extraction, counting, cheap checks |
+| `swarm-worker-code` | cheap flash | tracing code, judging a diff, why a test fails; may split its own work to `swarm-worker` |
+| `advisor` | strong model | reads files itself, one decision, never edits |
+
 Agent files name no model at all. `install.sh` copies them, then runs
 `scripts/models.mjs` against the copies, which asks the running server for the
 catalog, applies the same tier policy the tools use, and writes a winning model
@@ -309,11 +314,6 @@ candidate is written and marked `unverified`. When no candidate answers, the
 agent's model line is left alone and every reason is printed, so an install
 cannot silently ship an agent that never replies. `--no-probe`, or
 `TIER_PROBE=0`, skips the check for an offline install.
-
-| `swarm-peer` | same price band as you | the default delegate: bulky reading and self-contained work where judgement matters; may be a better fit for the task than your own model |
-| `swarm-worker` | free flash | lookups, extraction, counting, cheap checks |
-| `swarm-worker-code` | cheap flash | tracing code, judging a diff, why a test fails; may split its own work to `swarm-worker` |
-| `advisor` | strong model | reads files itself, one decision, never edits |
 
 The chain is up to three deep: `build` or `plan` hands a piece to
 `swarm-worker-code`, which may hand its own independent lookups to
@@ -898,11 +898,11 @@ npm dependencies are cached by `setup-node`. The installer and package jobs skip
 
 ## Limits
 
-- Each agent file still names a model, and that is what OpenCode runs. The
-  experimental `experimental.model.resolve` hook can swap the model for a single
-  request, but only within the same provider
-  ([docs](https://opencode.ai/docs/build/plugins/server)), so it cannot move a
-  Claude agent onto a DeepSeek tier. This plugin does not register that hook.
+- The `experimental.model.resolve` hook swaps the model for a single request,
+  but only within the session's current provider
+  ([docs](https://opencode.ai/docs/build/plugins/server)). Moving a subagent
+  onto a different provider only happens after a failure via `session.switchModel`
+  in the `retry` hook, not on the initial resolve.
 - A tool result that carries a non-finite number is dropped by OpenCode and
   shows as `Tool result missing`. The budget display now prints `no cap` rather
   than `Infinity`, and there is a test for the unbounded case.
