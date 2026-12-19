@@ -177,6 +177,8 @@ export type TierSpec = {
   pick?: Pick
   brief?: string
   label?: string
+  /** Override the global paid-fallback policy for this tier. */
+  allowPaidFallback?: boolean
 }
 
 export type Resolved = { ref: ModelRef; note: string; /** The paid floor, kept last in a walk. */ tail?: true }

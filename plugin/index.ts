@@ -648,9 +648,10 @@ export default Plugin.define({
       return poolCache.find((candidate) => modelKey(candidate.ref) === modelKey(model))?.accountID
     }
 
-    /** Keep pay-per-token candidates out unless the owner explicitly enables them. */
-    function routablePool(models: readonly Candidate[]): Candidate[] {
-      if (options.allowPaidFallback === true) return [...models]
+    /** Keep pay-per-token candidates out unless enabled globally or for this tier. */
+    function routablePool(models: readonly Candidate[], tier?: TierSpec): Candidate[] {
+      const allowPaid = tier?.allowPaidFallback ?? options.allowPaidFallback ?? false
+      if (allowPaid) return [...models]
       return models.filter(
         (model) => model.class === "free" || model.class === "included" || (!model.class && model.price === 0),
       )
@@ -664,7 +665,8 @@ export default Plugin.define({
       kind?: string,
       budgetMs: number = timeoutMs,
     ) {
-      const rawPool = routablePool(await catalogue())
+      const spec = tiers[tierName] ?? {}
+      const rawPool = routablePool(await catalogue(), spec)
       const allowedPool: Candidate[] = []
       for (const model of rawPool) {
         if (await freeHeadroom(model)) allowedPool.push(model)
@@ -676,7 +678,6 @@ export default Plugin.define({
       // The language dimension only bites when rankings.json has measurements
       // for it; `languageFor` reads the kind first, then the brief.
       const fit = { language: languageFor(kind, prompt, rankings.languages), languages: rankings.languages }
-      const spec = tiers[tierName] ?? {}
       // A cooling model answers with the same 429 it gave last time, so it goes
       // to the back of the walk. The list is reordered, never shortened: when
       // every model is cooling, the soonest to recover is still the best try,
@@ -1558,8 +1559,9 @@ export default Plugin.define({
         }
         const models = await pool()
         if (models.length === 0) return
-        const eligible = routablePool(models)
-        if (eligible.length === 0 && options.allowPaidFallback !== true) {
+        const tier = tiers[tierName]
+        const eligible = routablePool(models, tier)
+        if (eligible.length === 0 && (tier.allowPaidFallback ?? options.allowPaidFallback) !== true) {
           throw new Error("tier-router: no free or subscription-covered models are available; paid fallback is disabled")
         }
         // A subagent spawned by the task tool carries no explicit kind, so the
@@ -1582,7 +1584,6 @@ export default Plugin.define({
         // agent's model, or by the `model` passed to the spawn, and this hook
         // only walks the models on it.
         const from = event.model.providerID
-        const tier = tiers[tierName]
         const spec = tier.pick ? { ...tier, pick: { ...tier.pick, providers: [from] } } : tier
         const cheap = !spec.pick?.ratio || spec.pick.ratio[0] === 0
         // The band is priced against the session's own base model, the anchor a
@@ -1838,7 +1839,7 @@ export default Plugin.define({
             const unbounded = elsewhere.pick
               ? { ...elsewhere, pick: { ...elsewhere.pick, limit: Number.POSITIVE_INFINITY } }
               : elsewhere
-            const next = resolveCandidates(unbounded, routablePool(models), anchors.get(sessionID), table, kind, fit).find(
+            const next = resolveCandidates(unbounded, routablePool(models, elsewhere), anchors.get(sessionID), table, kind, fit).find(
               (candidate) =>
                 candidate.ref.providerID !== model.providerID &&
                 !done.has(modelKey(candidate.ref)) &&
