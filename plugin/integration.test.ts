@@ -1181,3 +1181,44 @@ test("the switch reaches a candidate past the tier's limit", async () => {
   assert.deepEqual(host.switches, [{ sessionID: "child", model: { providerID: "other", id: "free-b" } }])
   assert.deepEqual(failed.decision, { retry: true, delay: 1_500 })
 })
+
+test("per-tier allowPaidFallback lets advisor use paid models while worker stays free-only", async () => {
+  const host = harness(
+    {
+      ...baseTiers,
+      allowPaidFallback: false,
+      agents: { "swarm-worker": "worker", advisor: "advisor" },
+      tiers: {
+        worker: {
+          pick: { ratio: [0, 10], prefer: "cost", limit: 2, rank: { "*paid*": 90 } },
+        },
+        advisor: {
+          allowPaidFallback: true,
+          pick: { ratio: [0, 10], prefer: "value", freeSlots: 0, includedSlots: 0, limit: 2, rank: { "*paid*": 90 } },
+        },
+      },
+    },
+    [model("a", "paid", 5)],
+  )
+  host.answers.set("a/paid", "advisor verdict")
+  const { resolve } = await start(host)
+
+  await assert.rejects(
+    async () => {
+      await resolve({
+        sessionID: "child",
+        agent: "swarm-worker",
+        kind: "primary",
+        model: { providerID: "a", id: "paid" },
+      })
+    },
+    /paid fallback is disabled/,
+  )
+
+  const consult = host.tools.get("consult")!
+  const out = (await consult.execute(
+    { tier: "advisor", brief: "ctx", question: "decide" },
+    { sessionID: "child", agent: "swarm-worker" },
+  )) as { content: string }
+  assert.match(out.content, /advisor verdict/)
+})

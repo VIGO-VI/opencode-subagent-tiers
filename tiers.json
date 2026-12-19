@@ -162,6 +162,7 @@
     },
     "advisor": {
       "label": "advisor",
+      "allowPaidFallback": true,
       "pick": {
         "ratio": [
           1.6,
