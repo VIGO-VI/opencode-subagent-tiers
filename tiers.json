@@ -222,6 +222,13 @@
         "maxUses": 12,
         "maxReplyTokens": 700
       },
+      "peer": {
+        "share": 0.25,
+        "hardCap": 200000,
+        "bypass": true,
+        "maxUses": 12,
+        "maxReplyTokens": 700
+      },
       "advisor": {
         "share": 0.05,
         "hardCap": 60000,
