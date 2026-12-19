@@ -374,6 +374,36 @@ test("consult walks past a ZDR refusal to the next candidate and records it", as
   assert.ok((cooldown["openrouter/paid-a"]?.until ?? 0) > Date.now() + 71 * 3_600_000)
 })
 
+test("consult does not report cooling when a lower-ranked fallback is cooling", async () => {
+  const host = harness(
+    {
+      ...baseTiers,
+      tiers: {
+        worker: {
+          pick: {
+            ratio: [0, 10],
+            prefer: "cost",
+            limit: 4,
+            rank: { "*top*": 90, "*backup*": 50 },
+          },
+        },
+      },
+    },
+    [model("a", "top", 0), model("b", "backup", 0)],
+  )
+  host.storage.set("cooldown", { "b/backup": { until: Date.now() + 3_600_000, strikes: 1 } })
+  host.answers.set("a/top", "plain answer")
+  await start(host)
+  const consult = host.tools.get("consult")!
+  const out = (await consult.execute(
+    { tier: "worker", brief: "short context", question: "ping" },
+    { sessionID: "child", agent: "swarm-worker" },
+  )) as { text?: string } | string
+  const text = typeof out === "string" ? out : (out.text ?? JSON.stringify(out))
+  assert.doesNotMatch(text, /cooling, served by/)
+  assert.match(text, /plain answer/)
+})
+
 test("the paid floor moves to the next paid model when the cheapest is rate limited", async () => {
   const host = harness(
     {
