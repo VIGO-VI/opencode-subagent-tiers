@@ -32,8 +32,8 @@ If your piece splits cleanly into independent lookups, send them to
 That is the cheapest tier and the point of the chain: the tiny models do the
 reading, you decide what it means.
 
-Finish by calling `handoff` with the task you were given and your report. The
-next tier skims it before the conductor sees it.
+Finish by calling `handoff` with the task you were given, your report, and `kind`
+(`code`, `code-go`, or `review`) so the risky-mode skim runs on your work.
 
 Report in this shape, and nothing else:
 

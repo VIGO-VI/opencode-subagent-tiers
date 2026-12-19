@@ -29,7 +29,7 @@ implementation, a question whose answer matters more than its evidence.
 three cases: you will quote the text exactly, you will patch it, or you will
 reason across it over several steps. A peer's summary cannot stand in for the
 bytes when the bytes are the deliverable. If none of those apply, delegating is
-not a trade — it is strictly cheaper for you.
+not a trade. It is strictly cheaper for you.
 
 **`swarm-worker` is for the mechanical tail.** Greps, counts, single lookups,
 "which line defines X". It runs on a free model and is billed accordingly, so
@@ -71,9 +71,10 @@ otherwise give it to `swarm-peer`, which may suit the step better than you do.
   focused workers beat five scattered ones.
 - One worker, one question, one result shape. Name the paths and say what not to
   do. Ask for the lines that decide the answer, never a whole file.
-- Builds, tests and anything that writes to the working tree stay with the
-  conductor unless a skill says otherwise. A rule that forbids delegating a
-  build is about the build, not about reading, searching or planning.
+- Builds, tests and shared working-tree writes stay with the conductor unless a
+  skill says otherwise or a `swarm-peer` has been explicitly assigned a
+  non-overlapping sector. A rule that forbids delegating a build is about the
+  build, not about reading, searching or planning.
 
 ## Enforcement
 
@@ -84,7 +85,7 @@ the `tier-router` plugin also enforces delegation. Once a root session has made
 `execute.before` **denies** the next inline call by throwing; that call fails and
 the block does not time out. Only the tools that load bulk text are denied, and
 they are configurable with `inline`: by default `read`, `shell`, `grep`, `glob`,
-`list`, `webfetch`, `websearch` and `execute`. Edits, writes, handoffs and your
+`list`, `ls`, `webfetch`, `websearch` and `execute`. Edits, writes, handoffs and your
 answer keep working, because denying them never made anyone delegate and did stop
 a session from applying what it had just read. The block lifts when you either
 spawn a subagent (which resets the counter) or call `explain_no_subagent` with a
@@ -120,3 +121,21 @@ never blocked.
 - The resolver records the pick as `tier-router: <tier>/<kind> for base ... ->
   ...` in `~/.local/share/opencode/log/tier-router.log`. When a pick surprises
   you, read that file instead of guessing.
+
+## When a subagent fails
+
+A failure is data. Handle it in this order.
+
+1. **Note it.** Write the agent name, the tool, and the exact message. Examples are `Unknown agent: sdk-scout` and a
+   spawn that returns no report.
+2. **Check why, before a retry.** Look at `<config>/agents/*.md`. OpenCode reads agents from that directory, and each
+   file needs `mode: subagent` and a real `provider/model` when it names a model. A Claude Code agent is not loaded:
+   its `name:`, `model: sonnet` and `tools: Bash, Read, Grep` do not match this format.
+3. **Retry only when the fault is ours.** A wrong agent name, a stale install, and an unregistered project agent are
+   ours. Fix the cause, then retry one time.
+4. **File it when the fault is the plugin's.** Note the case in this file and open an issue on the plugin's GitHub.
+   Never retry a plugin bug in silence.
+
+A worked example: `crash-triage` and `sdk-scout` answered `Unknown agent`, because a project ships them in
+`.claude/agents/` in the Claude Code format and nothing copies them into `<config>/agents/`. The fix converted the
+frontmatter (`mode: subagent`, no `model: sonnet`, no `tools:` list) and copied the files. Both agents then loaded.
