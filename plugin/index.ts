@@ -728,8 +728,7 @@ export default Plugin.define({
         }
         const slice = sliceBudget(remaining, walk.length - index)
         try {
-          const candidatePool = await catalogue().catch(() => pool)
-          const candidateModel = candidatePool.find((model) => modelKey(model.ref) === modelKey(candidate.ref))
+          const candidateModel = rawPool.find((model) => modelKey(model.ref) === modelKey(candidate.ref))
           if (candidateModel) await spendFree(candidateModel)
           const result = await withTimeout(
             ctx.experimental.generate.text({ model: candidate.ref, prompt }),
@@ -1738,6 +1737,8 @@ export default Plugin.define({
         // with the life of the process.
         if (pinned.size > 1000) pinned.clear()
         pinned.set(event.sessionID, key)
+        const servedModel = eligible.find((model) => modelKey(model.ref) === key)
+        if (servedModel) await spendFree(servedModel)
         if (key !== modelKey(event.model)) {
           event.model = {
             providerID: pick.ref.providerID as typeof event.model.providerID,

@@ -235,6 +235,46 @@ test("the model hook never changes provider, because OpenCode cannot resolve one
   assert.deepEqual(event.model, { providerID: "opencode-go", id: "longcat-free" })
 })
 
+test("subagent resolves meter the free-tier ledger and rotate when rpm is hit", async () => {
+  const host = harness(
+    {
+      ...baseTiers,
+      freeLimits: { a: { rpm: 1 } },
+      agents: { "swarm-worker": "worker" },
+      tiers: {
+        worker: {
+          pick: {
+            ratio: [0, 10],
+            prefer: "cost",
+            limit: 4,
+            rank: { "*free-one*": 90, "*free-two*": 80, "*base*": 10 },
+            deny: ["*base*"],
+          },
+        },
+      },
+    },
+    [model("a", "free-one", 0), model("a", "free-two", 0), model("root", "base", 2)],
+  )
+  const { resolve } = await start(host)
+  const first = {
+    sessionID: "child",
+    agent: "swarm-worker",
+    kind: "primary",
+    model: { providerID: "a", id: "free-two" },
+  }
+  await resolve(first)
+  assert.deepEqual(first.model, { providerID: "a", id: "free-one" })
+
+  const second = {
+    sessionID: "child",
+    agent: "swarm-worker",
+    kind: "primary",
+    model: { providerID: "a", id: "free-one" },
+  }
+  await resolve(second)
+  assert.deepEqual(second.model, { providerID: "a", id: "free-two" })
+})
+
 test("free models that are both out are saved by the same provider's paid floor", async () => {
   const host = harness(
     {
