@@ -1222,3 +1222,38 @@ test("per-tier allowPaidFallback lets advisor use paid models while worker stays
   )) as { content: string }
   assert.match(out.content, /advisor verdict/)
 })
+
+test("handoff enforces skim.maxUses and preserves escalated answers when child delivery is used", async () => {
+  const host = harness(
+    {
+      ...baseTiers,
+      handoff: { deliver: "child", maxChars: 8000 },
+      skim: { mode: "always", maxUses: 1, maxReplyTokens: 20 },
+      agents: { "swarm-worker": "worker" },
+      tiers: {
+        worker: { pick: { ratio: [0, 10], prefer: "cost", limit: 2, rank: { "*free*": 80 } } },
+        lead: { pick: { ratio: [0, 10], prefer: "cost", limit: 2, rank: { "*free*": 80 } } },
+      },
+    },
+    [model("a", "free", 0)],
+  )
+  host.answers.set("a/free", "OK " + "x".repeat(200))
+  await start(host)
+  const handoff = host.tools.get("handoff")!
+
+  // First skim runs and clamps reply to maxReplyTokens * 4 chars.
+  const first = (await handoff.execute(
+    { task: "check file", report: "file.ts:10 has the definition and verified with tests." },
+    { sessionID: "child", agent: "swarm-worker" },
+  )) as { content: string; metadata: Record<string, unknown> }
+  assert.equal(first.metadata.skim, "ok")
+  assert.match(first.content, /\[capped at 20 tokens\]/)
+
+  // Second skim hits maxUses: 1, skips skim, and preserves escalated answer on child delivery.
+  const second = (await handoff.execute(
+    { task: "check file", report: "done" },
+    { sessionID: "child", agent: "swarm-worker" },
+  )) as { content: string; metadata: Record<string, unknown> }
+  assert.equal(second.metadata.skim, "skipped")
+  assert.match(second.content, /\[escalated ·/)
+})

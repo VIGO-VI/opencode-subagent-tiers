@@ -444,8 +444,13 @@ export default Plugin.define({
       return { ledgerKey, ledger, spent, fits }
     }
 
-    async function charge(ledgerKey: string, ledger: Record<string, number>, tier: string, total: number) {
-      await ctx.storage.set(ledgerKey, { ...ledger, [tier]: total })
+    async function charge(ledgerKey: string, tier: string, delta: number): Promise<number> {
+      return serialise(async () => {
+        const fresh = ((await ctx.storage.get(ledgerKey)) ?? {}) as Record<string, number>
+        const next = Number(fresh[tier] ?? 0) + delta
+        await ctx.storage.set(ledgerKey, { ...fresh, [tier]: next })
+        return next
+      })
     }
 
     /**
@@ -906,9 +911,8 @@ export default Plugin.define({
               ? `${answer.text.slice(0, cap * 4).trimEnd()}\n[capped at ${cap} tokens]`
               : answer.text
           const charged = estimateTokens(prompt, reply)
-          const total = slot.spent + charged
-          await charge(slot.ledgerKey, slot.ledger, target, total)
-          await ctx.storage.set(usesKey, { ...uses, [target]: used + 1 })
+          const total = await charge(slot.ledgerKey, target, charged)
+          const totalUses = await charge(usesKey, target, 1)
           // A bypassed call is spending against the hard cap, so show that
           // ceiling rather than the share it just crossed.
           const ceiling =
@@ -929,7 +933,7 @@ export default Plugin.define({
               budget: Number.isFinite(ceiling) ? Math.round(ceiling) : null,
               budgetBound: verdict.bound,
               bypassed: verdict.bypassed,
-              uses: `${used + 1}${policy.maxUses === undefined ? "" : `/${policy.maxUses}`}`,
+              uses: `${totalUses}${policy.maxUses === undefined ? "" : `/${policy.maxUses}`}`,
             },
           }
         },
@@ -968,18 +972,18 @@ export default Plugin.define({
         execute: async (input, context) => {
           const args = input as { task: string; report: string; tier?: string; kind?: string }
           const task = String(args.task ?? "").trim()
+          const report = String(args.report ?? "").trim().slice(0, maxChars)
+          if (!task || !report) throw new Error("handoff needs both the task and the report")
 
           // A top-level session has no parent to hand to, so a skim would spend
           // the advisor tier to tell the user something they already have.
           const own = await ctx.session.get({ sessionID: context.sessionID }).catch(() => undefined)
           if (own && !own.parentID) {
             return {
-              content: `[no skim · this is the top-level session]\n\n${String(args.report ?? "").trim().slice(0, maxChars)}`,
+              content: `[no skim · this is the top-level session]\n\n${report}`,
               metadata: { skim: "top-level" },
             }
           }
-          const report = String(args.report ?? "").trim().slice(0, maxChars)
-          if (!task || !report) throw new Error("handoff needs both the task and the report")
 
           // Persist before any model call, so an interrupted skim still leaves
           // the report on disk.
@@ -1015,7 +1019,7 @@ export default Plugin.define({
               try {
                 const answer = await ask(up, escalation, caller.base, kind === "general" ? undefined : kind)
                 escalated = { tier: up, text: answer.text, model: answer.model }
-                await charge(slot.ledgerKey, slot.ledger, up, slot.spent + estimateTokens(escalation, answer.text))
+                await charge(slot.ledgerKey, up, estimateTokens(escalation, answer.text))
               } catch {
                 escalated = undefined
               }
@@ -1061,6 +1065,9 @@ export default Plugin.define({
             body,
           ].join("\n\n")
 
+          const escalatedBlock = escalated
+            ? `\n\n[escalated · ${escalated.tier} · ${escalated.model}]\n${escalated.text.slice(0, 3000)}`
+            : ""
           const mode = skim.mode ?? "risky"
           const skimmable =
             mode === "always" ||
@@ -1072,13 +1079,25 @@ export default Plugin.define({
             return {
               content: sent
                 ? `[delivered to your parent · no skim · ${kind}]\n\nYour report reached the parent session; you can end with one line.`
-                : `[no skim · ${target} · ${kind} report is ${report.length} chars]\n\n${report}`,
+                : `[no skim · ${target} · ${kind} report is ${report.length} chars]\n\n${report}${escalatedBlock}`,
               metadata: { tier: target, skim: "not-needed", mode, delivered: sent },
             }
           }
 
           const reserved = estimateTokens(prompt) + 200
           const slot = await reserve(context.sessionID, "skim", target, reserved, Number.POSITIVE_INFINITY)
+          const skimUsesKey = `uses-skim/${await rootSession(context.sessionID)}`
+          const skimUses = ((await ctx.storage.get(skimUsesKey)) ?? {}) as Record<string, number>
+          const skimUsed = Number(skimUses[target] ?? 0)
+          if (skim.maxUses !== undefined && skimUsed >= skim.maxUses) {
+            const sent = await deliver("skim skipped · maxUses spent")
+            return {
+              content: sent
+                ? `[delivered to your parent · skim skipped]\n\nYour report reached the parent session; you can end with one line.`
+                : `[skim skipped · ${target} allowed ${skim.maxUses} skims]\n\n${report}${escalatedBlock}`,
+              metadata: { tier: target, skim: "skipped", uses: `${skimUsed}/${skim.maxUses}`, delivered: sent },
+            }
+          }
           const sessionTokens = await measuredTokens(context.sessionID)
           const verdictBudget = budgetFor(
             { floor: options.budget?.floor ?? 0, ...skim },
@@ -1091,7 +1110,7 @@ export default Plugin.define({
             return {
               content: sent
                 ? `[delivered to your parent · skim skipped]\n\nYour report reached the parent session; you can end with one line.`
-                : `[skim skipped · ${target} allowance ${Math.round(verdictBudget.limit)} spent]\n\n${report}`,
+                : `[skim skipped · ${target} allowance ${Math.round(verdictBudget.limit)} spent]\n\n${report}${escalatedBlock}`,
               metadata: { tier: target, skim: "skipped", budget: Math.round(verdictBudget.limit), delivered: sent },
             }
           }
@@ -1106,7 +1125,11 @@ export default Plugin.define({
               kind === "general" ? undefined : kind,
               Math.min(timeoutMs, 40_000),
             )
-            verdict = answer.text
+            const skimCap = skim.maxReplyTokens
+            verdict =
+              skimCap !== undefined && estimateTokens(answer.text) > skimCap
+                ? `${answer.text.slice(0, skimCap * 4).trimEnd()}\n[capped at ${skimCap} tokens]`
+                : answer.text
             model = answer.model
           } catch (error) {
             const reason = (error as Error)?.message ?? String(error)
@@ -1114,20 +1137,21 @@ export default Plugin.define({
             return {
               content: sent
                 ? `[delivered to your parent · skim failed: ${reason}]\n\nYour report reached the parent session; you can end with one line.`
-                : `[skim failed · ${target}]\n\n${report}\n\nskimmer error: ${reason}`,
+                : `[skim failed · ${target}]\n\n${report}${escalatedBlock}\n\nskimmer error: ${reason}`,
               metadata: { tier: target, skim: "failed", delivered: sent },
             }
           }
 
           const charged = estimateTokens(prompt, verdict)
-          await charge(slot.ledgerKey, slot.ledger, target, slot.spent + charged)
+          await charge(slot.ledgerKey, target, charged)
+          const totalSkimUses = await charge(skimUsesKey, target, 1)
           const clean = verdict.trim().toUpperCase().startsWith("OK")
           const sent = await deliver(`skim by ${target} · ${model} · ${clean ? "ok" : "problem"}\n${verdict.slice(0, 600)}`)
           return {
             content: sent
               ? `[delivered to your parent · skim by ${target} · ${clean ? "ok" : "problem"}]\n${verdict.slice(0, 600)}\n\n` +
                 "Your report reached the parent session; end with one line."
-              : `[skim by ${target} · ${model}]\n${verdict}\n\n---\n\n${report}`,
+              : `[skim by ${target} · ${model}]\n${verdict}\n\n---\n\n${report}${escalatedBlock}`,
             metadata: {
               tier: target,
               model,
@@ -1136,6 +1160,7 @@ export default Plugin.define({
               delivered: sent,
               tokens: charged,
               budget: Math.round(verdictBudget.limit),
+              uses: `${totalSkimUses}${skim.maxUses === undefined ? "" : `/${skim.maxUses}`}`,
             },
           }
         },
@@ -1484,15 +1509,19 @@ export default Plugin.define({
           (latest, strikeKey) => Math.max(latest, live[strikeKey]?.until ?? 0),
           now + COOLDOWN_BASE_MS,
         )
-        const told = ((await ctx.storage.get("informed").catch(() => undefined)) ?? {}) as Record<string, number>
         const slot = `${parent}|${keys.join(",")}`
-        if (Number(told[slot] ?? 0) >= until) return
-        const kept: Record<string, number> = {}
-        for (const [name, deadline] of Object.entries(told)) {
-          if (Number(deadline) > now) kept[name] = Number(deadline)
-        }
-        kept[slot] = until
-        await ctx.storage.set("informed", kept)
+        const shouldSend = await serialise(async () => {
+          const told = ((await ctx.storage.get("informed").catch(() => undefined)) ?? {}) as Record<string, number>
+          if (Number(told[slot] ?? 0) >= until) return false
+          const kept: Record<string, number> = {}
+          for (const [name, deadline] of Object.entries(told)) {
+            if (Number(deadline) > now) kept[name] = Number(deadline)
+          }
+          kept[slot] = until
+          await ctx.storage.set("informed", kept)
+          return true
+        })
+        if (!shouldSend) return
         const seconds = Math.max(1, Math.round((until - now) / 1000))
         const span =
           seconds >= 3600 ? `${Math.round(seconds / 3600)}h` : seconds >= 90 ? `${Math.round(seconds / 60)} min` : `${seconds}s`
