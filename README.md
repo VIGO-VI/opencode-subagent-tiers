@@ -434,7 +434,7 @@ consult can carry that one line and nothing else.
   "advisor": {
     "pick": {
       "ratio": [1.6, 12],
-      "prefer": "quality",
+      "prefer": "value",
       "limit": 8,
       "byKind": { "lookup": { "ratio": [0.6, 4], "prefer": "cost" } }
     }
@@ -722,7 +722,7 @@ $0.0018. Ten of those is under two cents.
 
 The risk the question raises is real in one case: many workers, each returning a
 long confused report, all skimmed by the expensive tier. That is why the default
-is risky-only, with a 2% share and a 20k cap on skims, and why the report is
+is risky-only, with a 3% share and a 20k cap on skims, and why the report is
 capped by `maxChars`. Past that, the arithmetic above is the argument, not a
 measurement: nobody has run the comparison on this stack.
 
