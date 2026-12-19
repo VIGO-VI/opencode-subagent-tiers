@@ -123,6 +123,33 @@ test("an empty tarball is rejected", () => {
   }
 })
 
+test("a relative import missing from the tarball is named", () => {
+  const dir = fixture()
+  try {
+    writeFileSync(join(dir, "rpc.ts"), "export const x = 1\n")
+    writeFileSync(join(dir, "plugin/index.ts"), 'import { x } from "../rpc.ts"\nexport default x\n')
+    pack(dir, packedPaths)
+    const result = run(dir)
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /rpc\.ts is exported or required but not in the tarball/)
+  } finally {
+    cleanup(dir)
+  }
+})
+
+test("rankings.json missing from the tarball is named when present", () => {
+  const dir = fixture()
+  try {
+    writeFileSync(join(dir, "rankings.json"), "{}\n")
+    pack(dir, packedPaths)
+    const result = run(dir)
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /rankings\.json is exported or required but not in the tarball/)
+  } finally {
+    cleanup(dir)
+  }
+})
+
 test("a pack listing that is not JSON is reported, not thrown", () => {
   const dir = fixture()
   try {

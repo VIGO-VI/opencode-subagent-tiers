@@ -10,6 +10,8 @@
   },
   "files": [
     "plugin",
+    "rpc.ts",
+    "rankings.json",
     "agents",
     "dist/gui-experimental.cjs",
     "README.md"
