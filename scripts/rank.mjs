@@ -56,14 +56,11 @@ function family(slug) {
   return bare.replace(/-\d{4,8}$/, "").replace(/-(preview|latest|free)$/, "")
 }
 
-// A normalised score on 0-100. Artificial Analysis publishes one directly;
-// OpenRouter's own evals publish a 0-1 score; Design Arena publishes Elo.
 // Artificial Analysis publishes two absolute 0-100 indices that measure
 // different things. Both are kept, in separate tables: `intelligence_index`
 // for the general table and `coding_index` for code kinds. They are never
 // averaged together, because a model that is strong at code and average
 // elsewhere should lead on code and not on everything.
-const priority = { "artificial-analysis": 0 }
 const general = new Map()
 const code = new Map()
 
@@ -110,14 +107,19 @@ for (const [kind, entries] of Object.entries(rankByKind)) {
 const updated = Object.keys(rank).length
 const kept = Object.keys(merged).length - updated
 const updatedCode = Object.keys(rankByKind.code ?? {}).length
+const { rankByKind: existingRankByKind, ...existingBase } = existing
 const result = {
-  ...existing,
+  ...existingBase,
   _note:
     "Measured from OpenRouter's unified benchmarks, which publish Artificial Analysis indices. `rank` is " +
     "intelligence_index, `rankByKind.code` is coding_index. They are kept apart on purpose: an " +
     "eval score from another source is a different ruler, and averaging rulers reorders models.",
   rank: merged,
-  ...(Object.keys(mergedByKind).length > 0 ? { rankByKind: mergedByKind } : {}),
+  ...(Object.keys(mergedByKind).length > 0
+    ? { rankByKind: mergedByKind }
+    : keepPrior && existingRankByKind
+      ? { rankByKind: existingRankByKind }
+      : {}),
 }
 
 if (dry) {

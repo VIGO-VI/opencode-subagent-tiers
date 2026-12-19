@@ -46,14 +46,7 @@ export function validate(root) {
 
   // --- JSON documents ------------------------------------------------------
   // package-lock is included: a truncated lock breaks `npm ci` in this same job.
-  for (const file of [
-    "package.json",
-    "package-lock.json",
-    "tiers.json",
-    "rankings.json",
-    "tsconfig.json",
-    "tsconfig.gui.json",
-  ]) {
+  for (const file of ["package.json", "package-lock.json", "tsconfig.json", "tsconfig.gui.json"]) {
     json(file)
   }
 

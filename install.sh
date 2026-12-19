@@ -14,7 +14,15 @@ config="$config_dir/opencode.json"
 # migrate stops the server before it can answer the model list. The move is
 # offered, never assumed, never runs without a terminal, and deletes nothing.
 offer_repair() {
-  bin=${OPENCODE_BIN:-opencode}
+  if [ -n "${OPENCODE_BIN:-}" ]; then
+    bin="$OPENCODE_BIN"
+  elif command -v opencode >/dev/null 2>&1; then
+    bin="opencode"
+  elif [ -x "/Applications/OpenCode.app/Contents/Resources/opencode-cli" ]; then
+    bin="/Applications/OpenCode.app/Contents/Resources/opencode-cli"
+  else
+    bin="opencode"
+  fi
   db=$("$bin" debug paths 2>/dev/null | awk '$1 == "db" { print $2 }')
   if [ -z "$db" ] || [ ! -f "$db" ]; then
     echo "could not locate the database, so nothing was changed; see Troubleshooting in README.md"
@@ -78,7 +86,8 @@ if command -v node >/dev/null 2>&1; then
     echo "no model resolved; installed agents inherit the conductor's model"
   fi
 else
-  echo "node not found; installed agents inherit the conductor's model"
+  echo "node is required to update $config; install Node.js and re-run ./install.sh" >&2
+  exit 1
 fi
 
 node - "$config" "$here" <<'NODE'
@@ -197,8 +206,12 @@ if (typeof config.default_agent === "string" && !available.has(config.default_ag
 // "What makes an agent actually delegate"; if this changes, that list changes.
 const rules = `${projectDir}/AGENTS.md`
 const instructions = Array.isArray(config.instructions) ? config.instructions : []
-if (!instructions.includes(rules)) instructions.push(rules)
-config.instructions = instructions
+const isTierRouterRules = (item) => {
+  if (typeof item !== "string") return false
+  if (item === rules) return true
+  return path.basename(item) === "AGENTS.md" && fs.existsSync(path.join(path.dirname(item), "tiers.json"))
+}
+config.instructions = [...instructions.filter((item) => !isTierRouterRules(item)), rules]
 
 const plugins = Array.isArray(config.plugins) ? config.plugins : []
 const entry = { package: projectDir, options }
@@ -221,8 +234,10 @@ console.log(`wired ${projectDir} into ${configPath}`)
 // A number is taken literally, matching the plugin: 0 is off, not 5.
 const reminder =
   options.nudge === false ? 0 : typeof options.nudge === "number" ? Math.max(0, options.nudge) : 5
+const inlineOff =
+  options.inline === false || (Array.isArray(options.inline) && options.inline.length === 0)
 const deny =
-  options.deny === false || options.deny === 0
+  inlineOff || options.deny === false || options.deny === 0
     ? 0
     : typeof options.deny === "number"
       ? Math.max(0, options.deny)

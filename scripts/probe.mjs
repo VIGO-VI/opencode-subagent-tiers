@@ -39,10 +39,10 @@ export function classify(text) {
   const raw = String(text ?? "")
   const body = `${raw} ${JSON.stringify(payload(raw) ?? {})}`
   if (
-    /insufficient balance|guardrail|ZDR|data policy|no endpoints|model_not_found|ModelNotFound|not supported|UnsupportedModel|ProviderNotFound/i.test(
+    /insufficient balance|insufficient_quota|budget limit|guardrail|ZDR|data policy|no endpoints|model_not_found|ModelNotFound|not supported|UnsupportedModel|ProviderNotFound|deprecated|invalid api key/i.test(
       body,
     ) ||
-    /"status":\s*(402|404|422)\b/.test(body)
+    /"status":\s*(401|402|403|404|410|422)\b/.test(body)
   ) {
     return "unavailable"
   }
@@ -96,7 +96,12 @@ export function firstAnswering(candidates, attempt, note = () => {}) {
 
 /** Send one short request to `ref` through the CLI and classify the outcome. */
 export function probe(binary, ref, { prompt = "Reply with the single word: ok", timeout = 45_000 } = {}) {
-  const body = JSON.stringify({ prompt, model: { providerID: ref.providerID, id: ref.id } })
+  const model = {
+    providerID: ref.providerID,
+    id: ref.id,
+    ...(ref.variant ? { variant: ref.variant } : {}),
+  }
+  const body = JSON.stringify({ prompt, model })
   try {
     execFileSync(binary, ["api", "post", "/api/experimental/generate/text", "-d", body], {
       encoding: "utf8",
