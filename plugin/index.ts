@@ -750,11 +750,17 @@ export default Plugin.define({
           // a cooldown that was too broad is cleared rather than left to expire.
           await forgive(modelKey(candidate.ref))
           await forgive(providerKey(candidate.ref.providerID, priceAt(candidate), accountAt(candidate)))
-          // Name the shift when the walk had to skip a cooling model, so the
-          // caller reads the reply as a tier that moved and not as a special one.
+          // Name the shift only when the walk had to skip a higher-ranked
+          // cooling model, not when a lower-ranked one was cooling or when the
+          // winning candidate itself came from the cold tail.
+          const winnerIndex = candidates.indexOf(candidate)
+          const skippedCold = cold.filter((item) => {
+            const idx = candidates.indexOf(item)
+            return idx !== -1 && idx < winnerIndex
+          })
           const lead =
-            cold.length > 0
-              ? `[tier-router: ${cold.map((item) => modelKey(item.ref)).join(", ")} cooling, ` +
+            skippedCold.length > 0
+              ? `[tier-router: ${skippedCold.map((item) => modelKey(item.ref)).join(", ")} cooling, ` +
                 `served by ${modelKey(candidate.ref)}]\n`
               : ""
           return { text: lead + text, model: modelKey(candidate.ref), note: candidate.note }
@@ -1219,6 +1225,7 @@ export default Plugin.define({
             settings.prefer = patch.prefer
           }
           await ctx.storage.set("settings", { ...settings })
+          poolAt = 0
           return { ...settings }
         },
       })
@@ -1477,7 +1484,9 @@ export default Plugin.define({
       const known = parented.get(sessionID)
       if (known !== undefined) return known
       const info = await ctx.session.get({ sessionID }).catch(() => undefined)
-      const child = Boolean(info?.parentID)
+      if (!info) return false
+      const child = Boolean(info.parentID)
+      if (parented.size > 1000) parented.clear()
       parented.set(sessionID, child)
       return child
     }
@@ -1613,7 +1622,8 @@ export default Plugin.define({
         // agent's model, or by the `model` passed to the spawn, and this hook
         // only walks the models on it.
         const from = event.model.providerID
-        const spec = tier.pick ? { ...tier, pick: { ...tier.pick, providers: [from] } } : tier
+        const resolvedPick = tier.pick ? effectivePick(tier.pick, kind) : undefined
+        const spec = resolvedPick ? { ...tier, pick: { ...resolvedPick, providers: [from] } } : tier
         const cheap = !spec.pick?.ratio || spec.pick.ratio[0] === 0
         // The band is priced against the session's own base model, the anchor a
         // consult already uses. Without it the ratio has nothing to compare to,
@@ -1661,29 +1671,20 @@ export default Plugin.define({
         )
         const eligibleLimited = eligibleMetered.filter((entry) => entry.ok).map((entry) => entry.model)
         const routePool = eligibleLimited.length > 0 ? eligibleLimited : eligible
-        const ordered = withPaidTail(
-          resolveCandidates(spec, routePool, anchor, table, kind, fit),
+        const reachable = withPaidTail(
+          resolveCandidates(
+            cheap && spec.pick ? { ...spec, pick: { ...spec.pick, ratio: [0, PAID_TAIL_RATIO] } } : spec,
+            routePool,
+            anchor,
+            table,
+            kind,
+            fit,
+          ),
           spec,
           eligible,
           from,
           usableTail,
         )
-        const reachable = cheap
-          ? withPaidTail(
-              resolveCandidates(
-                { ...spec, pick: { ...spec.pick, ratio: [0, PAID_TAIL_RATIO] } },
-                routePool,
-                anchor,
-                table,
-                kind,
-                fit,
-              ),
-              spec,
-              eligible,
-              from,
-              usableTail,
-            )
-          : ordered
         // Every candidate is on this provider now, so the group orders by class:
         // free, subscription-covered, then per-token. The provider half stays for
         // the trace's shape.
@@ -1865,8 +1866,9 @@ export default Plugin.define({
             // models on the provider that just failed, and `.find` would then
             // miss the candidate on the next provider and wake the caller for
             // nothing.
-            const unbounded = elsewhere.pick
-              ? { ...elsewhere, pick: { ...elsewhere.pick, limit: Number.POSITIVE_INFINITY } }
+            const effectiveElsewhere = elsewhere.pick ? effectivePick(elsewhere.pick, kind) : undefined
+            const unbounded = effectiveElsewhere
+              ? { ...elsewhere, pick: { ...effectiveElsewhere, limit: Number.POSITIVE_INFINITY } }
               : elsewhere
             const next = resolveCandidates(unbounded, routablePool(models, elsewhere), anchors.get(sessionID), table, kind, fit).find(
               (candidate) =>
