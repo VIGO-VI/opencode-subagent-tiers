@@ -8,6 +8,7 @@ import {
   isLocalProvider,
   budgetFor,
   confidence,
+  connectionCovers,
   blendedPrice,
   kindForAgent,
   languageFor,
@@ -159,6 +160,7 @@ test("free tiers come first, opencode before the router, then a cheap paid model
     picked.map((entry) => `${entry.ref.providerID}:${entry.ref.id}`),
     [
       "opencode-go:hy4-flash-free",
+      "console-openrouter:particle-1:free",
       "opencode-go:deepseek-v4.1-flash",
       "console-openrouter:tencent/hy4-flash",
     ],
@@ -206,9 +208,9 @@ test("an unranked model is neutral rather than best", () => {
 
 test("free slots cap how many free candidates are tried before paid ones", () => {
   const frees: Candidate[] = [
-    candidate("a-free", 0, 400),
-    candidate("b-free", 0, 390),
-    candidate("c-free", 0, 380),
+    candidate("a-free", 0, 400, "test"),
+    candidate("b-free", 0, 390, "other"),
+    candidate("c-free", 0, 380, "third"),
     candidate("tencent", 0.175, 350, "router"),
     candidate("deepseek-v4.1-flash", 0.75, 385),
   ]
@@ -227,6 +229,7 @@ test("free slots go round the providers before one crowds the others out", () =>
     candidate("c-free", 0, 380, "opencode-go"),
     candidate("d-free", 0, 370, "console-openrouter"),
     candidate("e-free", 0, 360, "console-openrouter"),
+    candidate("f-free", 0, 355, "opencode"),
     candidate("paid", 0.2, 350, "opencode-go"),
     candidate("deepseek-v4.1-flash", 0.75, 340, "opencode-go"),
   ]
@@ -242,7 +245,7 @@ test("free slots go round the providers before one crowds the others out", () =>
   const picked = pickCandidates(spec, mixed, "opencode-go/deepseek-v4.1-flash", { ...rank, "*free*": 50, paid: 50 })
   assert.deepEqual(
     picked.map((entry) => entry.ref.id),
-    ["a-free", "d-free", "b-free"],
+    ["a-free", "d-free", "f-free"],
   )
 })
 
@@ -319,7 +322,7 @@ test("value preference buys rank per dollar", () => {
     candidate("free-weak", 0, 40),
   ]
   const table = { "expensive-strong": 90, "cheap-good": 85, "free-weak": 40 }
-  const spec: TierSpec = { pick: { ratio: [0, 20], prefer: "value", limit: 1 } }
+  const spec: TierSpec = { pick: { ratio: [0, 20], prefer: "value", limit: 1, classes: false } }
   const picked = pickCandidates(spec, pool2, "test/cheap-good", table)
   // 85 / 1.8 beats 90 / 9 and beats 40 / 1
   assert.equal(picked[0]!.ref.id, "cheap-good")
@@ -407,7 +410,15 @@ const tailPool: Candidate[] = [
 ]
 
 const workerPick: TierSpec = {
-  pick: { ratio: [0, 0.6], prefer: "cost", limit: 2, freeSlots: 3, deny: ["*embed*"], requireTools: true },
+  pick: {
+    ratio: [0, 0.6],
+    prefer: "cost",
+    limit: 2,
+    freeSlots: 3,
+    providers: ["root"],
+    deny: ["*embed*"],
+    requireTools: true,
+  },
 }
 
 test("the paid tail is the root provider's cheapest usable paid model, outside the band", () => {
@@ -419,7 +430,7 @@ test("the paid tail is the root provider's cheapest usable paid model, outside t
   )
   assert.deepEqual(
     picked.map((entry) => entry.ref.id),
-    ["free-a", "free-b", "paid-small"],
+    ["free-a", "paid-small"],
   )
   // A cheaper paid model on another provider is not the session's floor.
   assert.equal(picked.some((entry) => entry.ref.id === "other-cheap"), false)
@@ -547,12 +558,12 @@ test("language fit lifts a model that is measured for that language", () => {
   assert.equal(pickCandidates(spec, models, "test/alpha", table, "code-go", fit)[0]!.ref.id, "zeta")
 })
 
-test("an unranked model is dropped while a measured one remains", () => {
+test("an unranked free model stays in reach while a measured one remains", () => {
   const models: Candidate[] = [candidate("measured", 1, 400), candidate("mystery", 0, 400)]
   const spec: TierSpec = { pick: { ratio: [0, 20], prefer: "cost", limit: 5 } }
   assert.deepEqual(
     pickCandidates(spec, models, "test/measured", { "*measured*": 70 }).map((entry) => entry.ref.id),
-    ["measured"],
+    ["mystery", "measured"],
   )
   // Nothing measured at all (rankings unavailable): the pool survives.
   assert.deepEqual(
@@ -586,3 +597,53 @@ test("the task language comes from the kind first, then the brief", () => {
   assert.equal(languageFor("code", "a .rs file with Cargo.toml"), "rust")
   assert.equal(languageFor("code", "no code here"), undefined)
 })
+
+test("the walk is free, then subscription, then per token", () => {
+  const priced: Candidate[] = [
+    candidate("paid-pro", 2.4, 400, "p", { class: "paid" }),
+    candidate("sub", 1.2, 400, "s", { class: "included" }),
+    candidate("free-small", 0, 400, "f", { class: "free" }),
+  ]
+  // The band deliberately excludes ratio 0, which is where every free model
+  // sits. It must filter the paid class only, or a priced tier never sees one.
+  const spec: TierSpec = { pick: { ratio: [1.6, 12], prefer: "value", limit: 3 } }
+  const order = pickCandidates(spec, priced, "p/paid-pro", rank, undefined).map((entry) => entry.ref.id)
+  assert.deepEqual(order, ["free-small", "sub", "paid-pro"])
+})
+
+test("includedSlots 0 keeps subscription models behind per-token ones", () => {
+  const priced: Candidate[] = [
+    candidate("paid-pro", 2.4, 400, "p", { class: "paid" }),
+    candidate("sub", 1.2, 400, "s", { class: "included" }),
+    candidate("free-small", 0, 400, "f", { class: "free" }),
+  ]
+  const spec: TierSpec = { pick: { ratio: [0, 12], includedSlots: 0, limit: 3 } }
+  const order = pickCandidates(spec, priced, "p/paid-pro", rank, undefined).map((entry) => entry.ref.id)
+  assert.deepEqual(order, ["free-small", "paid-pro", "sub"])
+})
+
+test("the band drops an expensive paid model but never a free or included one", () => {
+  const priced: Candidate[] = [
+    candidate("paid-cheap", 0.3, 400, "p", { class: "paid" }),
+    candidate("paid-dear", 9, 400, "p", { class: "paid" }),
+    candidate("sub", 4.5, 400, "s", { class: "included" }),
+    candidate("free", 0, 400, "f", { class: "free" }),
+  ]
+  const spec: TierSpec = { pick: { ratio: [0, 0.1], limit: 4 } }
+  const order = pickCandidates(spec, priced, "p/paid-dear", rank, undefined).map((entry) => entry.ref.id)
+  assert.deepEqual(order, ["free", "sub", "paid-cheap"])
+})
+
+test("an OAuth connection is a plan, a key and a wallet are paid", () => {
+  const oauth = { type: "credential", method: "oauth" }
+  const key = { type: "credential", method: "key" }
+  assert.equal(connectionCovers("acme", oauth), true)
+  assert.equal(connectionCovers("acme", key), false)
+  assert.equal(connectionCovers("acme", undefined), false)
+  assert.equal(connectionCovers("acme", { type: "env" }), false)
+  // A prepaid wallet signs in with OAuth but is not a plan, so it stays paid.
+  assert.equal(connectionCovers("opencode", oauth), false)
+  assert.equal(connectionCovers("console-openrouter", oauth), false)
+  assert.equal(connectionCovers("openrouter", oauth), false)
+})
+

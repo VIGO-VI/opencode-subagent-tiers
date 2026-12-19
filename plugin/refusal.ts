@@ -15,6 +15,13 @@ import { modelKey, type ModelRef } from "./select.ts"
 /** A refusal is a setting or an account state, not a window. Three days. */
 export const REFUSAL_COOLDOWN_MS = 72 * 3_600_000
 /**
+ * A free model's refusal is cheap to re-test and often expires by the next
+ * rotation: an endpoint reappears, a daily bucket refills, a provider adds the
+ * model back. Three days on a free model parks the very fleet the router is
+ * meant to prefer, so it gets a short ticket instead.
+ */
+export const FREE_REFUSAL_MS = 15 * 60_000
+/**
  * Money and quota refusals are the exception to that rule, because a top-up or a
  * monthly reset turns one back on without anybody editing a setting. Parking a
  * funded provider for three days would outlast the payment that fixed it, so
@@ -170,6 +177,12 @@ export function classifyProviderError(error: unknown): Refusal {
     return { kind: "refusal", scope: "model", reason: `http ${status}`, soft: true }
   }
   if (status === 529) return { kind: "rate-limit", scope: "model", reason: "overloaded" }
+  const accountLimit =
+    /(?:account|workspace|plan|monthly|weekly|daily|free[\s-]*tier|usage|quota|credit)[^\n]{0,100}(?:limit|quota|exhaust|reset|reach|exceed|used up)/i.test(text) ||
+    /(?:limit|quota|exhaust|reach|exceed|used up)[^\n]{0,100}(?:account|workspace|plan|monthly|weekly|daily|free[\s-]*tier|usage|credit)/i.test(text)
+  if (status === 429 && accountLimit) {
+    return { kind: "rate-limit", scope: "provider", reason: "account quota" }
+  }
   if (
     status === 429 ||
     type === "provider.rate-limit" ||
@@ -185,9 +198,10 @@ export function priceScope(price: number): "free" | "paid" {
   return price === 0 ? "free" : "paid"
 }
 
-/** The key for a provider-wide refusal, never shared across free and paid. */
-export function providerKey(providerID: string, price: number): string {
-  return `provider:${providerID}:${priceScope(price)}`
+/** The key for an account-wide refusal, never shared across free and paid. */
+export function providerKey(providerID: string, price: number, accountID?: string): string {
+  const owner = accountID ? `account:${accountID}` : providerID
+  return `provider:${owner}:${priceScope(price)}`
 }
 
 /**
@@ -198,13 +212,13 @@ export function providerKey(providerID: string, price: number): string {
  * Only an account-wide refusal, money or credentials, reaches the provider key
  * for the class (free or paid) that failed.
  */
-export function cooldownKeys(refusal: Refusal, model: ModelRef, price: number): string[] {
+export function cooldownKeys(refusal: Refusal, model: ModelRef, price: number, accountID?: string): string[] {
   if (refusal.kind === "none") return []
   const key = modelKey(model)
-  if (refusal.kind === "rate-limit") return [key]
-  // The refused model is always named, even when the whole class is out, so the
-  // trace and the caller's notice point at the model that actually failed.
-  return refusal.scope === "provider" ? [key, providerKey(model.providerID, price)] : [key]
+  if (refusal.scope === "model") return [key]
+  // The refused model is always named, even when the whole account is out, so
+  // the trace and caller's notice point at the model that actually failed.
+  return [key, providerKey(model.providerID, price, accountID)]
 }
 
 /** Whether a model is still inside a model or provider cooldown. */
@@ -213,16 +227,22 @@ export function isCooling(
   model: ModelRef,
   price: number,
   now = Date.now(),
+  accountID?: string,
 ): boolean {
   return (
-    (live[modelKey(model)]?.until ?? 0) > now || (live[providerKey(model.providerID, price)]?.until ?? 0) > now
+    (live[modelKey(model)]?.until ?? 0) > now ||
+    (live[providerKey(model.providerID, price, accountID)]?.until ?? 0) > now
   )
 }
 
 /** The fixed wait a refusal uses, or nothing for a rate limit's doubling wait. */
-export function cooldownFor(refusal: Refusal): number | undefined {
+export function cooldownFor(refusal: Refusal, free = false): number | undefined {
   if (refusal.kind !== "refusal") return undefined
   if (refusal.soft) return SOFT_REFUSAL_MS
+  // A free model whose bucket or endpoints come back does not need a three-day
+  // ticket. Money refusals are windows too when the model is free: no card is
+  // involved, so waiting a quarter of an hour is enough to re-test it.
+  if (free) return FREE_REFUSAL_MS
   return MONEY_REASONS.has(refusal.reason) ? MONEY_REFUSAL_MS : REFUSAL_COOLDOWN_MS
 }
 
@@ -252,18 +272,19 @@ export function retryPlan(input: {
   knownTier: boolean
   model: ModelRef
   price: number
+  accountID?: string | undefined
   attempt: number
   exhausted: boolean
 }): RetryPlan {
   if (input.refusal.kind === "none") return { act: false }
   if (!input.child || !input.tier || !input.knownTier) return { act: false }
-  const keys = cooldownKeys(input.refusal, input.model, input.price)
+  const keys = cooldownKeys(input.refusal, input.model, input.price, input.accountID)
   if (keys.length === 0) return { act: false }
   return {
     act: true,
     refusal: input.refusal,
     keys,
-    fixedMs: cooldownFor(input.refusal),
+    fixedMs: cooldownFor(input.refusal, input.price <= 0),
     retry: !input.exhausted,
     // Keep the existing fast-fail delay: the runner's own backoff is fifteen
     // minutes, which is long enough that delegating looks broken.

@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url"
 import { Plugin } from "@opencode/plugin"
 
 import { createTrace, defaultTracePath } from "./trace.ts"
+import { detectFree } from "./free.ts"
+import { Ledger } from "./limits.ts"
 
 import {
   applyPricing,
@@ -15,6 +17,7 @@ import {
   inferLocalRank,
   isLocalProvider,
   blendedPrice,
+  connectionCovers,
   modelKey,
   parseModel,
   effectivePick,
@@ -160,6 +163,14 @@ type Options = {
    * zero, most specific pattern wins.
    */
   pricing?: PricingTable
+  /** Provider ids confirmed to have no billing enabled, treated as free even if list prices are positive. */
+  freeProviders?: string[]
+  /** Exact model IDs per provider that are free, mapping providerID to a list of model IDs. */
+  freeModels?: Record<string, string[]>
+  /** Per-provider free-tier rate limits, mapping providerID (or "*" as fallback) to rpm/rpd. */
+  freeLimits?: Record<string, { rpm?: number; rpd?: number }>
+  /** Whether per-token models may be used after free and subscription-covered models are exhausted. Defaults to false. */
+  allowPaidFallback?: boolean
   /**
    * Which models may be used at all: `hybrid` (default) both, `cloud` excludes
    * local providers, `local` excludes everything else.
@@ -258,6 +269,38 @@ export default Plugin.define({
     const skim = options.skim ?? {}
     const trace = createTrace(options.log ?? defaultTracePath)
     const rankings = loadRankings(trace)
+    // The quota meter is shared by every session in this process. It is checked
+    // before a free candidate is offered and reserved once one is served, so a
+    // storm of subagents paces itself instead of discovering the limit through
+    // 429s.
+    const ledger = new Ledger(
+      {
+        get: async (key) => (await ctx.storage.get(key)) as unknown,
+        set: async (key, value) => {
+          await ctx.storage.set(key, value as never)
+        },
+      },
+      () => Date.now(),
+    )
+    const freeLimitsFor = (providerID: string) =>
+      options.freeLimits?.[providerID] ?? options.freeLimits?.["*"] ?? {}
+    async function freeHeadroom(model: Candidate): Promise<boolean> {
+      if (model.class !== "free") return true
+      try {
+        return (await ledger.check(`${model.providerID}/${model.id}`, freeLimitsFor(model.providerID))).ok
+      } catch {
+        // A meter that cannot be read must not block the request it guards.
+        return true
+      }
+    }
+    async function spendFree(model: Candidate): Promise<void> {
+      if (model.class !== "free") return
+      try {
+        await ledger.reserve(`${model.providerID}/${model.id}`, freeLimitsFor(model.providerID))
+      } catch {
+        // A meter that cannot be written must not fail the request it served.
+      }
+    }
     const kinds = options.kinds ?? ["general", "code", "code-go", "lookup", "review", "write"]
     const timeoutMs = options.timeoutMs ?? 60_000
 
@@ -507,8 +550,44 @@ export default Plugin.define({
       })
     }
 
+    /**
+     * Which providers a subscription already covers, read from the connection
+     * rather than configured. OAuth is a plan the owner already pays for, a key
+     * is per token, and a credit wallet is prepaid so it stays paid. A provider
+     * whose connection cannot be read stays paid, which is the safe direction: a
+     * wasted attempt rather than a surprise bill.
+     */
+    async function coverage() {
+      const integrations = new Map<string, string | undefined>()
+      try {
+        const result = (await ctx.provider.list()) as unknown as {
+          data?: Array<{ id?: string; integrationID?: string }>
+        }
+        for (const provider of result.data ?? []) {
+          if (provider.id) integrations.set(provider.id, provider.integrationID)
+        }
+      } catch {
+        // The catalogue is still useful without the provider list.
+      }
+      const covered = new Map<string, boolean>()
+      for (const [providerID, integrationID] of integrations) {
+        if (!integrationID) {
+          covered.set(providerID, false)
+          continue
+        }
+        try {
+          const connection = await ctx.integration?.connection?.active(integrationID)
+          covered.set(providerID, connectionCovers(providerID, connection))
+        } catch {
+          covered.set(providerID, false)
+        }
+      }
+      return { covered, integrations }
+    }
+
     async function catalogue(): Promise<Candidate[]> {
       const { data } = await ctx.model.list()
+      const { covered, integrations } = await coverage()
       const list: Candidate[] = []
       for (const model of data) {
         if (model.enabled === false) continue
@@ -520,11 +599,24 @@ export default Plugin.define({
         const mode = settings.mode
         if (mode === "cloud" && local) continue
         if (mode === "local" && !local) continue
+        const catalogPrice = declared === 0 && local ? inferLocalPrice(model.id, context) : declared
+        const noBilling = options.freeProviders?.includes(model.providerID) ?? false
+        let price = noBilling ? 0 : catalogPrice
+        // Free is also determined by the per-model detector and an explicit
+        // list, so a model may be free even with a positive catalog price.
+        const listedFree = options.freeModels?.[model.providerID]?.includes(model.id) ?? false
+        const freeDetected = detectFree({ id: model.id, price: catalogPrice }, noBilling)
+        if (listedFree || freeDetected.free) price = 0
+        const klass: "free" | "included" | "paid" =
+          price === 0 ? "free" : covered.get(model.providerID) ? "included" : "paid"
+        const accountID = integrations.get(model.providerID)
         list.push({
           ref: { providerID: model.providerID, id: model.id },
           id: model.id,
           providerID: model.providerID,
-          price: declared === 0 && local ? inferLocalPrice(model.id, context) : declared,
+          price,
+          class: klass,
+          ...(accountID !== undefined ? { accountID } : {}),
           tools: model.capabilities?.tools !== false,
           context,
           released: Number(model.time?.released ?? 0),
@@ -552,6 +644,18 @@ export default Plugin.define({
       return applyPricing(1, options.pricing, modelKey(model), model.id)
     }
 
+    function accountFor(model: { providerID: string; id: string }): string | undefined {
+      return poolCache.find((candidate) => modelKey(candidate.ref) === modelKey(model))?.accountID
+    }
+
+    /** Keep pay-per-token candidates out unless the owner explicitly enables them. */
+    function routablePool(models: readonly Candidate[]): Candidate[] {
+      if (options.allowPaidFallback === true) return [...models]
+      return models.filter(
+        (model) => model.class === "free" || model.class === "included" || (!model.class && model.price === 0),
+      )
+    }
+
     /** Try each candidate in order, the way a fallback list works. */
     async function ask(
       tierName: string,
@@ -560,7 +664,12 @@ export default Plugin.define({
       kind?: string,
       budgetMs: number = timeoutMs,
     ) {
-      const pool = await catalogue()
+      const rawPool = routablePool(await catalogue())
+      const allowedPool: Candidate[] = []
+      for (const model of rawPool) {
+        if (await freeHeadroom(model)) allowedPool.push(model)
+      }
+      const pool = allowedPool.length > 0 ? allowedPool : rawPool
       // A kind-specific table wins over the general one, so a model that is
       // strong at code but average overall can still lead a code consult.
       const table = kind && rankings.byKind[kind] ? { ...rankings.rank, ...rankings.byKind[kind] } : rankings.rank
@@ -575,8 +684,11 @@ export default Plugin.define({
       const live = await cooldowns()
       const now = Date.now()
       const priceOf = new Map(pool.map((model) => [modelKey(model), model.price]))
+      const accountOf = new Map(pool.map((model) => [modelKey(model), model.accountID]))
       const priceAt = (candidate: Resolved) => priceOf.get(modelKey(candidate.ref)) ?? priceFor(candidate.ref)
-      const coldOf = (candidate: Resolved) => isCooling(live, candidate.ref, priceAt(candidate), now)
+      const accountAt = (candidate: Resolved) => accountOf.get(modelKey(candidate.ref)) ?? accountFor(candidate.ref)
+      const coldOf = (candidate: Resolved) =>
+        isCooling(live, candidate.ref, priceAt(candidate), now, accountAt(candidate))
       // The root provider's cheapest paid model is the floor of the walk, even
       // when the band does not reach it: a consult must not end empty while the
       // session it serves is still being answered.
@@ -586,7 +698,7 @@ export default Plugin.define({
         { ...spec, ...(picked ? { pick: picked } : {}) },
         pool,
         anchorKey?.split("/")[0],
-        (model) => !isCooling(live, model.ref, model.price, now),
+        (model) => !isCooling(live, model.ref, model.price, now, model.accountID),
       )
       if (candidates.length === 0) throw new Error(`tier "${tierName}" resolved no models`)
       trace.line(
@@ -615,6 +727,9 @@ export default Plugin.define({
         }
         const slice = sliceBudget(remaining, walk.length - index)
         try {
+          const candidatePool = await catalogue().catch(() => pool)
+          const candidateModel = candidatePool.find((model) => modelKey(model.ref) === modelKey(candidate.ref))
+          if (candidateModel) await spendFree(candidateModel)
           const result = await withTimeout(
             ctx.experimental.generate.text({ model: candidate.ref, prompt }),
             slice,
@@ -628,7 +743,7 @@ export default Plugin.define({
           // A reply proves both the model and its provider half are usable, so
           // a cooldown that was too broad is cleared rather than left to expire.
           await forgive(modelKey(candidate.ref))
-          await forgive(providerKey(candidate.ref.providerID, priceAt(candidate)))
+          await forgive(providerKey(candidate.ref.providerID, priceAt(candidate), accountAt(candidate)))
           // Name the shift when the walk had to skip a cooling model, so the
           // caller reads the reply as a tier that moved and not as a special one.
           const lead =
@@ -643,7 +758,10 @@ export default Plugin.define({
           // limit, and a refusal is recorded even when this was the only
           // candidate or the budget ends the walk.
           const refusal: Refusal = classifyProviderError(error)
-          await strikeAll(cooldownKeys(refusal, candidate.ref, priceAt(candidate)), cooldownFor(refusal))
+          await strikeAll(
+            cooldownKeys(refusal, candidate.ref, priceAt(candidate), accountAt(candidate)),
+            cooldownFor(refusal, priceAt(candidate) <= 0),
+          )
           if (refusal.kind !== "none") {
             trace.line(`tier-router: ask ${tierName} ${key} ${refusal.kind}: ${refusal.reason}`)
           }
@@ -1440,6 +1558,10 @@ export default Plugin.define({
         }
         const models = await pool()
         if (models.length === 0) return
+        const eligible = routablePool(models)
+        if (eligible.length === 0 && options.allowPaidFallback !== true) {
+          throw new Error("tier-router: no free or subscription-covered models are available; paid fallback is disabled")
+        }
         // A subagent spawned by the task tool carries no explicit kind, so the
         // per-kind rank table and band were skipped and every child was ranked
         // on general intelligence. Infer the kind from the agent id instead.
@@ -1484,6 +1606,9 @@ export default Plugin.define({
         const live = await cooldowns()
         const nowMs = Date.now()
         const priceOf = new Map(models.map((model) => [modelKey(model), model.price]))
+        const accountOf = new Map(models.map((model) => [modelKey(model), model.accountID]))
+        const accountAt = (candidate: Resolved) =>
+          accountOf.get(modelKey(candidate.ref)) ?? accountFor(candidate.ref)
         // Every model this session has already failed on is out of the running,
         // whether or not its cooldown has ended. A tier is a list of attempts:
         // while an untried model remains, the failed one is not asked again.
@@ -1500,11 +1625,16 @@ export default Plugin.define({
         // the very end, because a provider key can be broader than the model
         // the refusal was learned from.
         const usableTail = (model: Candidate) =>
-          !done.has(modelKey(model.ref)) && !isCooling(live, model.ref, model.price, nowMs)
+          !done.has(modelKey(model.ref)) && !isCooling(live, model.ref, model.price, nowMs, model.accountID)
+        const eligibleMetered = await Promise.all(
+          eligible.map(async (model) => ({ model, ok: await freeHeadroom(model) })),
+        )
+        const eligibleLimited = eligibleMetered.filter((entry) => entry.ok).map((entry) => entry.model)
+        const routePool = eligibleLimited.length > 0 ? eligibleLimited : eligible
         const ordered = withPaidTail(
-          resolveCandidates(spec, models, anchor, table, kind, fit),
+          resolveCandidates(spec, routePool, anchor, table, kind, fit),
           spec,
-          models,
+          eligible,
           from,
           usableTail,
         )
@@ -1512,21 +1642,29 @@ export default Plugin.define({
           ? withPaidTail(
               resolveCandidates(
                 { ...spec, pick: { ...spec.pick, ratio: [0, PAID_TAIL_RATIO] } },
-                models,
+                routePool,
                 anchor,
                 table,
                 kind,
                 fit,
               ),
               spec,
-              models,
+              eligible,
               from,
               usableTail,
             )
           : ordered
-        // Every candidate is on this provider now, so the group only separates
-        // free from paid; the provider half stays for the trace's shape.
-        const group = (candidate: Resolved) => ((priceOf.get(modelKey(candidate.ref)) ?? 1) === 0 ? 0 : 2)
+        // Every candidate is on this provider now, so the group orders by class:
+        // free, subscription-covered, then per-token. The provider half stays for
+        // the trace's shape.
+        const classOf = new Map<string, "free" | "included" | "paid">()
+        for (const model of models) {
+          classOf.set(modelKey(model.ref), model.class ?? (model.price === 0 ? "free" : "paid"))
+        }
+        const group = (candidate: Resolved) => {
+          const klass = classOf.get(modelKey(candidate.ref))
+          return klass === "free" ? 0 : klass === "included" ? 1 : 2
+        }
         // The paid floor is last, as the issue asks: an in-band candidate is
         // preferred even when the floor shares the session's own provider.
         const candidates = [...reachable].sort(
@@ -1545,7 +1683,7 @@ export default Plugin.define({
         // An unknown price counts as paid, so the provider rule only ever
         // widens the cooldown for models known to be free.
         const cooling = (candidate: Resolved) =>
-          isCooling(live, candidate.ref, priceOf.get(modelKey(candidate.ref)) ?? 1, nowMs)
+          isCooling(live, candidate.ref, priceOf.get(modelKey(candidate.ref)) ?? 1, nowMs, accountAt(candidate))
         const untried = candidates.filter((candidate) => !done.has(modelKey(candidate.ref)))
         const warm = untried.filter((candidate) => !cooling(candidate))
         if (warm.length === 0) {
@@ -1553,10 +1691,12 @@ export default Plugin.define({
           // attempt would repeat a refusal the caller has already paid for.
           // Name what the provider boundary put out of reach: the tier may still
           // have candidates, but the hook cannot cross to them.
-          const elsewhere = resolveCandidates(tier, models, anchor, table, kind, fit)
+          const elsewhere = resolveCandidates(tier, eligible, anchor, table, kind, fit)
             .filter((candidate) => candidate.ref.providerID !== from)
             .filter((candidate) => !done.has(modelKey(candidate.ref)))
-            .filter((candidate) => !isCooling(live, candidate.ref, priceOf.get(modelKey(candidate.ref)) ?? 1, nowMs))
+            .filter((candidate) =>
+              !isCooling(live, candidate.ref, priceOf.get(modelKey(candidate.ref)) ?? 1, nowMs, accountAt(candidate)),
+            )
           if (elsewhere.length > 0) {
             trace.line(
               `tier-router: ${event.agent} has nothing left on ${from}; the model hook cannot change provider, ` +
@@ -1587,7 +1727,11 @@ export default Plugin.define({
         const key = modelKey(pick.ref)
         if (cheap && (priceOf.get(key) ?? 0) > 0 && !paidServed.has(event.sessionID)) {
           paidServed.add(event.sessionID)
-          trace.line(`tier-router: ${event.agent} had no free model left, served by paid ${key}`)
+          // A priced model can still be covered by a subscription. The class the
+          // picker used is the honest label, otherwise the log invents a charge
+          // that never happened and the next audit chases a ghost.
+          const label = classOf.get(key) === "included" ? "subscription-covered" : "paid"
+          trace.line(`tier-router: ${event.agent} had no free model left, served by ${label} ${key}`)
         }
         // Sessions come and go, so the memory is bounded rather than growing
         // with the life of the process.
@@ -1634,6 +1778,7 @@ export default Plugin.define({
           knownTier: Boolean(tierName && tiers[tierName]),
           model,
           price: priceFor(model),
+          accountID: accountFor(model),
           attempt: event.attempt,
           exhausted: exhausted.has(sessionID),
         })
@@ -1643,6 +1788,17 @@ export default Plugin.define({
         // flight loses it, which showed as a strike that never reached storage
         // and a provider key that was never written.
         await strikeAll(plan.keys, plan.fixedMs)
+        if (refusal.kind === "rate-limit") {
+          const penaltyMs = plan.fixedMs ?? 60_000
+          try {
+            // The meter reads bare model keys in freeHeadroom and spendFree.
+            // A prefixed key left the 429 invisible to the quota gate. Provider
+            // scope is already handled by the cooldown list, not by this meter.
+            await ledger.penalize(modelKey(event.model), penaltyMs)
+          } catch (error) {
+            trace.line(`tier-router: free ledger penalty failed: ${(error as Error)?.message ?? error}`)
+          }
+        }
         trace.line(
           `tier-router: ${agent} ${refusal.kind === "refusal" ? `refused (${refusal.reason})` : "rate limited"} ` +
             `on ${key}; out ${plan.keys.join(", ")}`,
@@ -1682,11 +1838,17 @@ export default Plugin.define({
             const unbounded = elsewhere.pick
               ? { ...elsewhere, pick: { ...elsewhere.pick, limit: Number.POSITIVE_INFINITY } }
               : elsewhere
-            const next = resolveCandidates(unbounded, models, anchors.get(sessionID), table, kind, fit).find(
+            const next = resolveCandidates(unbounded, routablePool(models), anchors.get(sessionID), table, kind, fit).find(
               (candidate) =>
                 candidate.ref.providerID !== model.providerID &&
                 !done.has(modelKey(candidate.ref)) &&
-                !isCooling(live, candidate.ref, priceOf.get(modelKey(candidate.ref)) ?? 1, now),
+                !isCooling(
+                  live,
+                  candidate.ref,
+                  priceOf.get(modelKey(candidate.ref)) ?? 1,
+                  now,
+                  accountFor(candidate.ref),
+                ),
             )
             if (next) {
               try {

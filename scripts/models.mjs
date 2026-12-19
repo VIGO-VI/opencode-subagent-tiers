@@ -211,7 +211,12 @@ for (const [agentID, tierName] of Object.entries(tiers.agents ?? {})) {
     language: languageFor(kind, undefined, rankings.languages ?? {}),
     languages: rankings.languages ?? {},
   }
-  const candidates = resolveCandidates(tier, pool, undefined, kindTable, kind, fit)
+  // The model line chooses a provider pool, not the model to run: the runtime
+  // walk applies the class order. So the pick here keeps the price band's own
+  // choice, which puts a free tier's free model and a lead tier's in-band model
+  // on the provider each one should start from.
+  const resolved = tier.pick ? { ...tier, pick: { ...tier.pick, classes: false } } : tier
+  const candidates = resolveCandidates(resolved, pool, undefined, kindTable, kind, fit)
   if (candidates.length === 0) continue
   const picked = probing
     ? firstAnswering(candidates, attempt, (line) => console.log(line))

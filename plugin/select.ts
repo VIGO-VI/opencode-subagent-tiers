@@ -22,6 +22,14 @@ export type Candidate = {
   derivedRank?: number
   /** Soft bias for the placement preference, below 1 favours this candidate. */
   bias?: number
+  /**
+   * What the model costs at the margin. `free` is list price 0, `included` is
+   * covered by a subscription the owner already pays for, `paid` is billed per
+   * token. The class decides the walk before quality does.
+   */
+  class?: "free" | "included" | "paid"
+  /** OpenCode integration/account that owns this provider connection. */
+  accountID?: string
 }
 
 export type Weights = {
@@ -136,6 +144,18 @@ export type Pick = {
   byKind?: Record<string, Pick>
   /** How many free candidates to try before moving to paid ones. Defaults to 3. */
   freeSlots?: number
+  /**
+   * How many subscription-covered candidates to try after the free ones and
+   * before per-token ones. Defaults to 2. `0` keeps them as a last resort
+   * behind the paid class, which is how a tier that must be expensive opts out.
+   */
+  includedSlots?: number
+  /**
+   * Order the walk by class. Defaults to on except for a quality tier, which
+   * keeps the plain score order. The installer turns it off because it chooses
+   * a provider pool rather than the model to run.
+   */
+  classes?: boolean
   /** How many candidates to keep as fallbacks. */
   limit?: number
   /** Only consider models that can call tools. */
@@ -191,6 +211,23 @@ export function blendedPrice(cost: readonly CostTier[] | undefined) {
   const tier = cost?.[0]
   if (!tier) return 0
   return Number(tier.input ?? 0) + Number(tier.output ?? 0)
+}
+
+/** Provider ids that are prepaid credit wallets, not subscription plans. */
+export const WALLETS = new Set(["opencode", "console-openrouter", "openrouter"])
+
+/**
+ * Whether a connection makes its provider's models `included`: a plan the owner
+ * already pays for, so the marginal price is zero but the allowance is finite.
+ * OAuth is a plan. A key is per token, and a wallet is prepaid, so both count as
+ * paid. An unreadable connection is paid, which is the safe direction.
+ */
+export function connectionCovers(
+  providerID: string,
+  connection: { type?: string; method?: string } | undefined,
+): boolean {
+  if (WALLETS.has(providerID)) return false
+  return connection?.type === "credential" && connection.method === "oauth"
 }
 
 export function medianPrice(pool: readonly Candidate[]) {
@@ -264,16 +301,45 @@ export function pickCandidates(
   // nothing at all (rankings.json missing, or a catalog of brand-new models),
   // keep the pool rather than resolve no tier at all.
   const measured = allowed.filter((model) => (rankFor(table, model) ?? model.derivedRank) !== undefined)
-  const pool2 = measured.length > 0 ? measured : allowed
+  const measuredKeys = new Set(measured.map((model) => modelKey(model)))
+  // Free and subscription-covered models stay eligible even without a benchmark
+  // row. A catalogue expansion must not silently erase the free pool.
+  const pool2 =
+    measured.length > 0
+      ? allowed.filter(
+          (model) =>
+            measuredKeys.has(modelKey(model)) ||
+            model.class === "free" ||
+            model.class === "included" ||
+            model.price === 0,
+        )
+      : allowed
 
   const scored = pool2.map((model) => {
     const ratio = anchorPrice > 0 ? model.price / anchorPrice : 0
     return { model, ratio, rank: rankFor(table, model) ?? model.derivedRank }
   })
 
+  const classOf = (entry: (typeof scored)[number]): "free" | "included" | "paid" =>
+    entry.model.class ?? (entry.model.price === 0 ? "free" : "paid")
   const [min, max] = pick.ratio ?? [0, Number.POSITIVE_INFINITY]
+  // A quality tier asks for the best model, so it keeps the plain score order.
+  // Every other tier walks by class. `classes: false` is for the installer,
+  // which chooses the provider pool rather than the model to run.
+  const byClass = pick.prefer !== "quality" && pick.classes !== false
+  // The band is a price band, and a free model sits at ratio 0, below every
+  // lower bound. In a class walk it filters the paid class only, so free and
+  // subscription candidates stay in reach and the class order decides when they
+  // are tried. Without this a tier whose band starts above zero never sees a
+  // free model.
   const band = scored.filter((entry) => entry.ratio >= min && entry.ratio <= max)
-  const chosen = band.length > 0 ? band : scored
+  const paid = scored.filter((entry) => classOf(entry) === "paid")
+  const paidBand = paid.filter((entry) => entry.ratio >= min && entry.ratio <= max)
+  const chosen = byClass
+    ? [...scored.filter((entry) => classOf(entry) !== "paid"), ...(paidBand.length > 0 ? paidBand : paid)]
+    : band.length > 0
+      ? band
+      : scored
   if (chosen.length === 0) return []
 
   // An unranked model is neutral, not best. Otherwise the most expensive model
@@ -336,36 +402,59 @@ export function pickCandidates(
       modelKey(a.model).localeCompare(modelKey(b.model)),
   )
 
-  // Free tiers get rate limited, so spend a few slots on them, then a cheap paid
-  // one, and keep further free models as a last resort. Free slots go round the
-  // providers in order, so one provider's free models cannot crowd out another's.
-  const freeSlots = pick.freeSlots ?? 3
-  let ordered = sorted
-  if (pick.prefer === "cost") {
-    const free = sorted.filter((entry) => entry.model.price === 0)
-    const paid = sorted.filter((entry) => entry.model.price > 0)
-    const taken: typeof free = []
-    const byProvider = new Map<number, typeof free>()
-    for (const entry of free) {
+  // The walk is a class order, not a score order: free first, then the models a
+  // subscription already covers, then per-token billing. Quality still decides
+  // inside each class. A few slots of each cheap class lead the walk, because a
+  // free tier rate limits, and the rest stay at the end as a last resort so the
+  // list never ends empty while something is still reachable. Slots go round the
+  // providers in order, so one provider's cheap models cannot crowd out another's.
+  const roundRobin = (entries: typeof sorted, slots: number) => {
+    const taken: typeof sorted = []
+    if (slots <= 0) return taken
+    const byProvider = new Map<number, typeof sorted>()
+    for (const entry of entries) {
       const index = providerIndex(entry)
       const bucket = byProvider.get(index) ?? []
       bucket.push(entry)
       byProvider.set(index, bucket)
     }
-    for (let round = 0; taken.length < freeSlots; round++) {
+    for (let round = 0; taken.length < slots; round++) {
       let added = false
       for (const index of [...byProvider.keys()].sort((a, b) => a - b)) {
-        const bucket = byProvider.get(index) ?? []
-        const next = bucket[round]
+        const next = (byProvider.get(index) ?? [])[round]
         if (!next) continue
         taken.push(next)
         added = true
-        if (taken.length >= freeSlots) break
+        if (taken.length >= slots) break
       }
       if (!added) break
     }
-    const leftover = free.filter((entry) => !taken.includes(entry))
-    ordered = [...taken, ...paid, ...leftover]
+    return taken
+  }
+  let ordered = sorted
+  if (byClass) {
+    const freeSlots = pick.freeSlots ?? 3
+    const includedSlots = pick.includedSlots ?? 2
+    // One free model per provider, at most. Two free models on one account
+    // share the same meter, so the second is the same supply wearing a
+    // different name. The best-ranked one keeps the slot.
+    const seenFree = new Set<string>()
+    const free = sorted.filter((entry) => {
+      if (classOf(entry) !== "free") return false
+      if (seenFree.has(entry.model.providerID)) return false
+      seenFree.add(entry.model.providerID)
+      return true
+    })
+    const included = sorted.filter((entry) => classOf(entry) === "included")
+    const freeLead = roundRobin(free, freeSlots)
+    const includedLead = roundRobin(included, includedSlots)
+    ordered = [
+      ...freeLead,
+      ...includedLead,
+      ...sorted.filter((entry) => classOf(entry) === "paid"),
+      ...free.filter((entry) => !freeLead.includes(entry)),
+      ...included.filter((entry) => !includedLead.includes(entry)),
+    ]
   }
 
   // The same model often appears on several providers, sometimes at different
@@ -387,7 +476,7 @@ export function pickCandidates(
     note:
       `${modelKey(entry.model)} ${entry.ratio.toFixed(2)}x rank ${quality(entry)} ` +
       `score ${score(entry).toFixed(3)}` +
-      (entry.model.price === 0 ? " free" : ""),
+      (entry.model.price === 0 ? " free" : classOf(entry) === "included" ? " included" : ""),
   }))
 }
 
@@ -452,15 +541,20 @@ export function withPaidTail(
   const pick = spec.pick
   if (!providerID || !pick) return copy
   const have = new Set(copy.map((candidate) => modelKey(candidate.ref)))
-  const paid = pool
+  const eligible = pool
     .filter((model) => model.providerID === providerID)
     .filter((model) => !pick.providers || pick.providers.includes(model.providerID))
     .filter((model) => model.price > 0 && model.tools !== false)
     .filter((model) => !pick.allow || matchesAny(pick.allow, modelKey(model), model.id))
     .filter((model) => !matchesAny(pick.deny, modelKey(model), model.id))
     .filter((model) => pick.minContext === undefined || (model.context ?? Number.POSITIVE_INFINITY) >= pick.minContext)
-    .filter((model) => !have.has(modelKey(model)))
     .sort((a, b) => a.price - b.price || b.released - a.released)
+  // If the walk already reaches the provider's cheapest paid model, the tail
+  // has nothing to add. Without this, a walk that already contains it gets a
+  // more expensive sibling appended as a second "floor".
+  const cheapest = eligible[0]
+  if (!cheapest || have.has(modelKey(cheapest))) return copy
+  const paid = eligible.filter((model) => !have.has(modelKey(model)))
   const tail = (usable ? paid.find(usable) : paid[0]) ?? paid[0]
   if (!tail) return copy
   copy.push({ ref: tail.ref, note: `${modelKey(tail)} ${tail.price} paid tail`, tail: true })
